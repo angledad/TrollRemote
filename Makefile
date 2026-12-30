@@ -7,7 +7,7 @@ APPLICATION_NAME = TrollRemote
 
 TrollRemote_FILES = Sources/main.m Sources/AppDelegate.m Sources/RootViewController.m Sources/HIDBridge.m Sources/KeepAliveManager.m
 TrollRemote_FRAMEWORKS = UIKit Foundation AVFoundation CoreGraphics
-TrollRemote_CFLAGS = -fobjc-arc -Wno-deprecated-declarations
+TrollRemote_CFLAGS = -fobjc-arc -Wno-error -Wno-deprecated-declarations -Wno-unused-const-variable
 TrollRemote_CODESIGN_FLAGS = -STrollRemote.entitlements
 
 include $(THEOS_MAKE_PATH)/application.mk

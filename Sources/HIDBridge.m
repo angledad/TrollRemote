@@ -111,7 +111,6 @@ static const uint32_t kHIDFieldKeyboardDown      = (3u << 16) | 2u;
 
 static const uint32_t kHIDFieldIsBuiltIn         = (0u << 16) | 4u;
 static const uint32_t kHIDDigitizerTransducerHand = 3;
-static const uint32_t kHIDFieldDigitizerEventMask          = (11u << 16) | 7u;
 static const uint32_t kHIDFieldDigitizerMajorRadius        = (11u << 16) | 20u;
 static const uint32_t kHIDFieldDigitizerMinorRadius        = (11u << 16) | 21u;
 static const uint32_t kHIDFieldDigitizerIsDisplayIntegrated = (11u << 16) | 25u;
