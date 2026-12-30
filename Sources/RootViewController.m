@@ -2,6 +2,9 @@
 #import "HIDBridge.h"
 #import "KeepAliveManager.h"
 
+static NSString *const kPrefEdgeMargin    = @"TrollRemote_EdgeMargin";
+static NSString *const kPrefSwipeDuration = @"TrollRemote_SwipeDuration";
+
 @interface RootViewController ()
 @property (nonatomic, assign) BOOL serviceRunning;
 @property (nonatomic, copy) NSString *statusText;
@@ -11,77 +14,61 @@
 @property (nonatomic, strong) NSMutableArray<NSString *> *logs;
 @property (nonatomic, strong) NSDateFormatter *timeFormatter;
 @property (nonatomic, strong) NSArray<NSDictionary<NSString *, NSString *> *> *keyMapRows;
-@property (nonatomic, strong) NSArray<NSDictionary<NSString *, id> *> *testActions;
 @end
 
 @implementation RootViewController
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"遥控助手 v6";
-    self.edgeMargin = 0.12;
-    self.swipeDuration = 0.18;
-    self.statusText = @"未启动（打开上方开关开始后台接管谷歌遥控器）";
+    self.title = @"遥控助手";
+
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    double savedEdge = [ud doubleForKey:kPrefEdgeMargin];
+    double savedSwipe = [ud doubleForKey:kPrefSwipeDuration];
+    self.edgeMargin = (savedEdge >= 0.05 && savedEdge <= 0.30) ? savedEdge : 0.12;
+    self.swipeDuration = (savedSwipe >= 0.08 && savedSwipe <= 0.35) ? savedSwipe : 0.16;
+
+    self.statusText = @"未启动（打开开关后即可切去抖音或小说）";
     self.logs = [NSMutableArray array];
 
     self.timeFormatter = [[NSDateFormatter alloc] init];
     self.timeFormatter.dateFormat = @"HH:mm:ss";
 
     self.keyMapRows = @[
-        @{@"key": @"方向 ↑ / ↓ (03/04)", @"desc": @"屏幕下滑 / 上滑（刷抖音切视频）"},
-        @{@"key": @"方向 ← / → (05/06)", @"desc": @"点屏幕左 / 右侧（看小说翻页）"},
-        @{@"key": @"中间 OK (07)",       @"desc": @"点屏幕中央（暂停 / 呼出菜单）"},
-        @{@"key": @"返回/YT (0B/0E)",    @"desc": @"双击屏幕中央（抖音点赞）"},
-    ];
-
-    self.testActions = @[
-        @{@"title": @"方案0：AXPIEventSender 点坐标上滑（并设为默认）",     @"tag": @(100)},
-        @{@"title": @"方案1：AXPIEventSender 归一化上滑（并设为默认）",     @"tag": @(101)},
-        @{@"title": @"方案2：AXPIFingerSender 坐标串上滑（并设为默认）",    @"tag": @(102)},
-        @{@"title": @"方案3：AXPIFingerSender Model 上滑（并设为默认）",    @"tag": @(103)},
-        @{@"title": @"测试点击左侧（小说上一页）",                          @"tag": @(3)},
-        @{@"title": @"测试点击右侧（小说下一页）",                          @"tag": @(4)},
-        @{@"title": @"测试双击中央（抖音点赞）",                            @"tag": @(6)},
+        @{@"key": @"方向 ↑ / ↓",  @"desc": @"刷抖音 上一条 / 下一条视频"},
+        @{@"key": @"方向 ← / →",  @"desc": @"看小说 上一页 / 下一页"},
+        @{@"key": @"中间确认 OK", @"desc": @"点中央（暂停 / 呼出阅读菜单）"},
+        @{@"key": @"返回 / YT",   @"desc": @"双击屏幕中央（抖音点赞）"},
     ];
 
     self.navigationItem.rightBarButtonItem =
-        [[UIBarButtonItem alloc] initWithTitle:@"清空日志"
+        [[UIBarButtonItem alloc] initWithTitle:@"清空"
                                          style:UIBarButtonItemStylePlain
                                         target:self
                                         action:@selector(clearLogsTapped)];
 
     __weak typeof(self) weakSelf = self;
-    [HIDBridge shared].onKeyEvent = ^(uint32_t usagePage, uint32_t usage, BOOL isDown, NSString *source) {
-        [weakSelf handleHIDKeyWithPage:usagePage usage:usage isDown:isDown source:source];
+    [HIDBridge shared].onKeyDown = ^(uint8_t keyCode) {
+        [weakSelf handleRemoteKeyCode:keyCode];
     };
-    [HIDBridge shared].onDiagnosticLog = ^(NSString *message) {
-        [weakSelf appendLog:message];
+    [HIDBridge shared].onStatusChanged = ^(NSString *status, BOOL connected) {
+        weakSelf.statusText = status;
+        [weakSelf.tableView reloadSections:[NSIndexSet indexSetWithIndex:0]
+                          withRowAnimation:UITableViewRowAnimationNone];
     };
 }
 
-#pragma mark - Service Control
+#pragma mark - Controls
 
 - (void)serviceSwitchChanged:(UISwitch *)sender {
     if (sender.isOn) {
-        NSString *errMsg = nil;
-        BOOL ok = [[HIDBridge shared] startListeningWithError:&errMsg];
-        if (ok) {
-            [[KeepAliveManager shared] start];
-            self.serviceRunning = YES;
-            self.statusText = @"运行中 · 谷歌遥控器 BLE 直连 + 静音保活已开启";
-            [self appendLog:@"服务已启动"];
-        } else {
-            self.serviceRunning = NO;
-            sender.on = NO;
-            self.statusText = errMsg ?: @"启动失败";
-            [self appendLog:[NSString stringWithFormat:@"启动失败：%@", self.statusText]];
-        }
+        self.serviceRunning = YES;
+        [[KeepAliveManager shared] start];
+        [[HIDBridge shared] startListening];
     } else {
+        self.serviceRunning = NO;
         [[HIDBridge shared] stopListening];
         [[KeepAliveManager shared] stop];
-        self.serviceRunning = NO;
-        self.statusText = @"已停止";
-        [self appendLog:@"服务已停止"];
     }
     [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:0]
                   withRowAnimation:UITableViewRowAnimationNone];
@@ -89,133 +76,105 @@
 
 - (void)edgeSliderChanged:(UISlider *)slider {
     self.edgeMargin = (double)slider.value;
+    [[NSUserDefaults standardUserDefaults] setDouble:self.edgeMargin forKey:kPrefEdgeMargin];
     UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:2]];
     if (cell) {
-        cell.textLabel.text = [NSString stringWithFormat:@"小说翻页点击距边缘：%d%%", (int)(self.edgeMargin * 100)];
+        cell.textLabel.text = [NSString stringWithFormat:@"小说翻页距边缘：%d%%", (int)(self.edgeMargin * 100)];
+    }
+}
+
+- (void)swipeSliderChanged:(UISlider *)slider {
+    self.swipeDuration = (double)slider.value;
+    [[NSUserDefaults standardUserDefaults] setDouble:self.swipeDuration forKey:kPrefSwipeDuration];
+    UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:1 inSection:2]];
+    if (cell) {
+        cell.textLabel.text = [NSString stringWithFormat:@"抖音滑屏耗时：%.2fs", self.swipeDuration];
     }
 }
 
 - (void)clearLogsTapped {
     [self.logs removeAllObjects];
-    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:4]
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:3]
                   withRowAnimation:UITableViewRowAnimationAutomatic];
 }
 
-#pragma mark - Actions
+#pragma mark - Remote Key Dispatch
 
-- (void)performActionTag:(NSInteger)tag {
-    HIDBridge *hid = [HIDBridge shared];
-    if (tag >= 100 && tag <= 103) {
-        NSInteger mode = tag - 100;
-        hid.touchMode = mode;
-        [hid testSwipeWithMode:mode];
-        return;
-    }
-    switch (tag) {
-        case 1: [hid swipeFromX:0.50 y:0.24 toX:0.50 y:0.80 duration:self.swipeDuration]; break;
-        case 2: [hid swipeFromX:0.50 y:0.78 toX:0.50 y:0.22 duration:self.swipeDuration]; break;
-        case 3: [hid tapAtNormalizedX:self.edgeMargin y:0.50]; break;
-        case 4: [hid tapAtNormalizedX:(1.0 - self.edgeMargin) y:0.50]; break;
-        case 5: [hid tapAtNormalizedX:0.50 y:0.50]; break;
-        case 6: [hid doubleTapAtNormalizedX:0.50 y:0.48]; break;
-        default: break;
-    }
-}
-
-- (void)handleHIDKeyWithPage:(uint32_t)page usage:(uint32_t)usage isDown:(BOOL)isDown source:(NSString *)source {
-    if (!isDown) return;
-
+- (void)handleRemoteKeyCode:(uint8_t)code {
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if (now - self.lastEventTimestamp < 0.10) return;
     self.lastEventTimestamp = now;
 
-    NSString *keyLabel = [NSString stringWithFormat:@"0x%02X", usage];
-    NSString *actionDesc = @"暂未绑定动作";
+    HIDBridge *hid = [HIDBridge shared];
+    NSString *logText = nil;
 
-    if (page == 0xCC) {
-        switch (usage) {
-            case 0x03:
-                keyLabel = @"上 ↑";
-                [self performActionTag:1];
-                actionDesc = @"屏幕下滑（抖音上一条）";
-                break;
-            case 0x04:
-                keyLabel = @"下 ↓";
-                [self performActionTag:2];
-                actionDesc = @"屏幕上滑（抖音下一条）";
-                break;
-            case 0x05:
-                keyLabel = @"左 ←";
-                [self performActionTag:3];
-                actionDesc = @"点左侧（小说上一页）";
-                break;
-            case 0x06:
-                keyLabel = @"右 →";
-                [self performActionTag:4];
-                actionDesc = @"点右侧（小说下一页）";
-                break;
-            case 0x07:
-                keyLabel = @"中间 OK";
-                [self performActionTag:5];
-                actionDesc = @"点中央（暂停/呼出菜单）";
-                break;
-            case 0x0B:
-                keyLabel = @"返回 ←";
-                [self performActionTag:6];
-                actionDesc = @"双击中央（抖音点赞）";
-                break;
-            case 0x0E:
-                keyLabel = @"YouTube";
-                [self performActionTag:6];
-                actionDesc = @"双击中央（抖音点赞）";
-                break;
-            case 0x09: keyLabel = @"语音黑键"; break;
-            case 0x0A: keyLabel = @"主页 ⌂"; break;
-            case 0x08: keyLabel = @"静音"; break;
-            case 0x0F: keyLabel = @"Netflix"; break;
-            case 0x01: keyLabel = @"电源"; break;
-            case 0x11: keyLabel = @"信号源"; break;
-            default: break;
-        }
+    switch (code) {
+        case 0x03: // Up
+            [hid swipeFromX:0.50 y:0.24 toX:0.50 y:0.80 duration:self.swipeDuration];
+            logText = @"上 ↑ → 抖音上一条";
+            break;
+        case 0x04: // Down
+            [hid swipeFromX:0.50 y:0.78 toX:0.50 y:0.22 duration:self.swipeDuration];
+            logText = @"下 ↓ → 抖音下一条";
+            break;
+        case 0x05: // Left
+            [hid tapAtNormalizedX:self.edgeMargin y:0.50];
+            logText = @"左 ← → 小说上一页";
+            break;
+        case 0x06: // Right
+            [hid tapAtNormalizedX:(1.0 - self.edgeMargin) y:0.50];
+            logText = @"右 → → 小说下一页";
+            break;
+        case 0x07: // OK
+            [hid tapAtNormalizedX:0.50 y:0.50];
+            logText = @"确认 OK → 暂停 / 菜单";
+            break;
+        case 0x0B: // Back
+        case 0x0E: // YouTube
+            [hid doubleTapAtNormalizedX:0.50 y:0.48];
+            logText = (code == 0x0B) ? @"返回 → 双击点赞" : @"YouTube → 双击点赞";
+            break;
+        default:
+            return;
     }
 
-    [self appendLog:[NSString stringWithFormat:@"[遥控] %@ → %@", keyLabel, actionDesc]];
+    if (logText) {
+        [self appendLog:logText];
+    }
 }
 
 - (void)appendLog:(NSString *)text {
     NSString *ts = [self.timeFormatter stringFromDate:[NSDate date]];
     [self.logs insertObject:[NSString stringWithFormat:@"[%@] %@", ts, text] atIndex:0];
-    if (self.logs.count > 40) {
+    if (self.logs.count > 12) {
         [self.logs removeLastObject];
     }
-    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:4]
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:3]
                   withRowAnimation:UITableViewRowAnimationNone];
 }
 
 #pragma mark - UITableViewDataSource
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 5;
+    return 4;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     switch (section) {
         case 0: return 1;
         case 1: return self.keyMapRows.count;
-        case 2: return 1;
-        case 3: return self.testActions.count;
-        case 4: return MAX((NSInteger)self.logs.count, 1);
+        case 2: return 2;
+        case 3: return MAX((NSInteger)self.logs.count, 1);
         default: return 0;
     }
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     switch (section) {
-        case 0: return @"后台遥控服务";
-        case 1: return @"已破译的谷歌遥控器键位";
-        case 2: return @"触控区域微调";
-        case 3: return @"触控引擎对比测试（点哪行会滚就选哪行）";
-        case 4: return @"实时状态与按键日志";
+        case 0: return @"后台遥控";
+        case 1: return @"谷歌遥控器键位（免切换模式）";
+        case 2: return @"手感微调";
+        case 3: return @"最近触发记录";
         default: return nil;
     }
 }
@@ -228,7 +187,7 @@
     if (indexPath.section == 0) {
         UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        cell.textLabel.text = @"开启遥控后台服务";
+        cell.textLabel.text = @"开启后台遥控";
         cell.textLabel.font = [UIFont boldSystemFontOfSize:16];
         UISwitch *sw = [[UISwitch alloc] init];
         sw.on = self.serviceRunning;
@@ -242,9 +201,9 @@
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         NSDictionary *item = self.keyMapRows[indexPath.row];
         cell.textLabel.text = item[@"key"];
-        cell.textLabel.font = [UIFont boldSystemFontOfSize:14];
+        cell.textLabel.font = [UIFont boldSystemFontOfSize:15];
         cell.detailTextLabel.text = item[@"desc"];
-        cell.detailTextLabel.font = [UIFont systemFontOfSize:12];
+        cell.detailTextLabel.font = [UIFont systemFontOfSize:13];
         cell.detailTextLabel.adjustsFontSizeToFitWidth = YES;
         return cell;
     }
@@ -252,24 +211,22 @@
     if (indexPath.section == 2) {
         UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        cell.textLabel.text = [NSString stringWithFormat:@"小说翻页点击距边缘：%d%%", (int)(self.edgeMargin * 100)];
         cell.textLabel.font = [UIFont systemFontOfSize:14];
         UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 140, 30)];
-        slider.minimumValue = 0.05f;
-        slider.maximumValue = 0.30f;
-        slider.value = (float)self.edgeMargin;
-        [slider addTarget:self action:@selector(edgeSliderChanged:) forControlEvents:UIControlEventValueChanged];
+        if (indexPath.row == 0) {
+            cell.textLabel.text = [NSString stringWithFormat:@"小说翻页距边缘：%d%%", (int)(self.edgeMargin * 100)];
+            slider.minimumValue = 0.05f;
+            slider.maximumValue = 0.30f;
+            slider.value = (float)self.edgeMargin;
+            [slider addTarget:self action:@selector(edgeSliderChanged:) forControlEvents:UIControlEventValueChanged];
+        } else {
+            cell.textLabel.text = [NSString stringWithFormat:@"抖音滑屏耗时：%.2fs", self.swipeDuration];
+            slider.minimumValue = 0.08f;
+            slider.maximumValue = 0.35f;
+            slider.value = (float)self.swipeDuration;
+            [slider addTarget:self action:@selector(swipeSliderChanged:) forControlEvents:UIControlEventValueChanged];
+        }
         cell.accessoryView = slider;
-        return cell;
-    }
-
-    if (indexPath.section == 3) {
-        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-        NSDictionary *item = self.testActions[indexPath.row];
-        cell.textLabel.text = item[@"title"];
-        cell.textLabel.textColor = [UIColor systemBlueColor];
-        cell.textLabel.font = [UIFont systemFontOfSize:14];
-        cell.textLabel.adjustsFontSizeToFitWidth = YES;
         return cell;
     }
 
@@ -277,7 +234,7 @@
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     cell.textLabel.numberOfLines = 0;
     if (self.logs.count == 0) {
-        cell.textLabel.text = @"打开开关后，按谷歌遥控器按键将实时显示并触发操作";
+        cell.textLabel.text = @"暂无记录";
         cell.textLabel.textColor = [UIColor secondaryLabelColor];
         cell.textLabel.font = [UIFont systemFontOfSize:13];
     } else {
@@ -285,17 +242,6 @@
         cell.textLabel.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
     }
     return cell;
-}
-
-#pragma mark - UITableViewDelegate
-
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.section == 3) {
-        NSInteger tag = [self.testActions[indexPath.row][@"tag"] integerValue];
-        [self performActionTag:tag];
-        [self appendLog:[NSString stringWithFormat:@"执行：%@", self.testActions[indexPath.row][@"title"]]];
-    }
 }
 
 @end

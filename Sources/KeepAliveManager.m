@@ -17,6 +17,30 @@
     return instance;
 }
 
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(handleAudioInterruption:)
+                                                     name:AVAudioSessionInterruptionNotification
+                                                   object:nil];
+    }
+    return self;
+}
+
+- (void)handleAudioInterruption:(NSNotification *)note {
+    if (!self.isActive) return;
+    NSUInteger type = [note.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
+    if (type == AVAudioSessionInterruptionTypeEnded) {
+        AVAudioSession *session = [AVAudioSession sharedInstance];
+        [session setCategory:AVAudioSessionCategoryPlayback
+                 withOptions:AVAudioSessionCategoryOptionMixWithOthers
+                       error:nil];
+        [session setActive:YES error:nil];
+        [self.player play];
+    }
+}
+
 - (void)start {
     if (self.isActive) return;
     NSError *err = nil;

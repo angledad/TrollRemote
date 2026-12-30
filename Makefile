@@ -6,7 +6,7 @@ include $(THEOS)/makefiles/common.mk
 APPLICATION_NAME = TrollRemote
 
 TrollRemote_FILES = Sources/main.m Sources/AppDelegate.m Sources/RootViewController.m Sources/HIDBridge.m Sources/KeepAliveManager.m
-TrollRemote_FRAMEWORKS = UIKit Foundation AVFoundation CoreGraphics GameController CoreBluetooth
+TrollRemote_FRAMEWORKS = UIKit Foundation AVFoundation CoreGraphics CoreBluetooth
 TrollRemote_CFLAGS = -fobjc-arc -Wno-error -Wno-deprecated-declarations -Wno-unused-const-variable
 TrollRemote_CODESIGN_FLAGS = -STrollRemote.entitlements
 

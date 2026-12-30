@@ -2,24 +2,22 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-typedef void (^HIDKeyCallback)(uint32_t usagePage, uint32_t usage, BOOL isDown, NSString *source);
-typedef void (^HIDDiagCallback)(NSString *message);
+typedef void (^HIDKeyCallback)(uint8_t keyCode);
+typedef void (^HIDStatusCallback)(NSString *status, BOOL connected);
 
 @interface HIDBridge : NSObject
 
 + (instancetype)shared;
 
 @property (nonatomic, readonly) BOOL isListening;
-@property (nonatomic, copy, nullable) HIDKeyCallback onKeyEvent;
-@property (nonatomic, copy, nullable) HIDDiagCallback onDiagnosticLog;
+@property (nonatomic, readonly) BOOL isRemoteConnected;
+@property (nonatomic, copy, nullable) HIDKeyCallback onKeyDown;
+@property (nonatomic, copy, nullable) HIDStatusCallback onStatusChanged;
 
-/// 0 = AXBackBoard Points, 1 = AXBackBoard Pixels, 2 = AXBackBoard Normalized, 3 = AXPIFingerEventSender
-@property (nonatomic, assign) NSInteger touchMode;
-
-- (BOOL)startListeningWithError:(NSString * _Nullable * _Nullable)errorOut;
+- (void)startListening;
 - (void)stopListening;
 
-/// Normalized coordinates (0.0 ~ 1.0) in portrait screen space
+/// Normalized portrait screen coordinates (0.0 ~ 1.0)
 - (void)tapAtNormalizedX:(double)nx y:(double)ny;
 - (void)doubleTapAtNormalizedX:(double)nx y:(double)ny;
 - (void)swipeFromX:(double)startX
@@ -27,8 +25,6 @@ typedef void (^HIDDiagCallback)(NSString *message);
                toX:(double)endX
                  y:(double)endY
           duration:(double)durationSec;
-
-- (void)testSwipeWithMode:(NSInteger)mode;
 
 @end
 
