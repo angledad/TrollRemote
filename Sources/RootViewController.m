@@ -50,9 +50,34 @@
                                         action:@selector(clearLogsTapped)];
 
     __weak typeof(self) weakSelf = self;
-    [HIDBridge shared].onKeyEvent = ^(uint32_t usagePage, uint32_t usage, BOOL isDown) {
-        [weakSelf handleHIDKeyWithPage:usagePage usage:usage isDown:isDown];
+    [HIDBridge shared].onKeyEvent = ^(uint32_t usagePage, uint32_t usage, BOOL isDown, NSString *source) {
+        [weakSelf handleHIDKeyWithPage:usagePage usage:usage isDown:isDown source:source];
     };
+    [HIDBridge shared].onDiagnosticLog = ^(NSString *message) {
+        [weakSelf appendLog:message];
+    };
+}
+
+- (BOOL)canBecomeFirstResponder {
+    return YES;
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self becomeFirstResponder];
+}
+
+- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    for (UIPress *press in presses) {
+        UIKey *key = press.key;
+        if (key) {
+            [self appendLog:[NSString stringWithFormat:@"[UIKit] keyCode=%ld chars='%@'",
+                             (long)key.keyCode, key.charactersIgnoringModifiers ?: @""]];
+        } else {
+            [self appendLog:[NSString stringWithFormat:@"[UIKit] pressType=%ld", (long)press.type]];
+        }
+    }
+    [super pressesBegan:presses withEvent:event];
 }
 
 #pragma mark - Service Control
@@ -112,7 +137,7 @@
     }
 }
 
-- (void)handleHIDKeyWithPage:(uint32_t)page usage:(uint32_t)usage isDown:(BOOL)isDown {
+- (void)handleHIDKeyWithPage:(uint32_t)page usage:(uint32_t)usage isDown:(BOOL)isDown source:(NSString *)source {
     if (!isDown) return;
 
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
@@ -142,7 +167,7 @@
         actionDesc = @"双击中央（抖音点赞）";
     }
 
-    NSString *line = [NSString stringWithFormat:@"Page=0x%02X Usage=0x%02X → %@", page, usage, actionDesc];
+    NSString *line = [NSString stringWithFormat:@"[%@] Page=0x%02X Usage=0x%02X → %@", source, page, usage, actionDesc];
     [self appendLog:line];
 }
 

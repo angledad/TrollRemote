@@ -2,7 +2,8 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-typedef void (^HIDKeyCallback)(uint32_t usagePage, uint32_t usage, BOOL isDown);
+typedef void (^HIDKeyCallback)(uint32_t usagePage, uint32_t usage, BOOL isDown, NSString *source);
+typedef void (^HIDDiagCallback)(NSString *message);
 
 @interface HIDBridge : NSObject
 
@@ -10,7 +11,9 @@ typedef void (^HIDKeyCallback)(uint32_t usagePage, uint32_t usage, BOOL isDown);
 
 @property (nonatomic, readonly) BOOL isListening;
 @property (nonatomic, readonly) BOOL isIOKitReady;
+@property (nonatomic, readonly) uint64_t detectedTouchSenderID;
 @property (nonatomic, copy, nullable) HIDKeyCallback onKeyEvent;
+@property (nonatomic, copy, nullable) HIDDiagCallback onDiagnosticLog;
 
 - (BOOL)startListeningWithError:(NSString * _Nullable * _Nullable)errorOut;
 - (void)stopListening;
