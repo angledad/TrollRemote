@@ -1,0 +1,54 @@
+name: Build TrollRemote IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen and ldid
+        run: |
+          brew install xcodegen ldid
+
+      - name: Generate Xcode project
+        run: |
+          xcodegen generate
+
+      - name: Build unsigned iOS app (arm64)
+        run: |
+          xcodebuild \
+            -project TrollRemote.xcodeproj \
+            -scheme TrollRemote \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            SYMROOT=build \
+            build
+
+      - name: Sign binary with TrollStore entitlements (ldid)
+        run: |
+          APP_PATH="build/Release-iphoneos/TrollRemote.app"
+          ldid -STrollRemote.entitlements "$APP_PATH/TrollRemote"
+          ldid -e "$APP_PATH/TrollRemote"
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -r build/Release-iphoneos/TrollRemote.app Payload/
+          zip -r TrollRemote.ipa Payload
+
+      - name: Upload TrollRemote.ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TrollRemote-ipa
+          path: TrollRemote.ipa
