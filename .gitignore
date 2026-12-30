@@ -1,5 +1,8 @@
 build/
 Payload/
+.theos/
+packages/
 *.xcodeproj
 *.ipa
+*.tipa
 .DS_Store

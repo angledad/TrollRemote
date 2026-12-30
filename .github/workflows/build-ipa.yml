@@ -1,4 +1,4 @@
-name: Build TrollRemote IPA
+name: Build TrollRemote TIPA (Ubuntu Fast Build)
 
 on:
   push:
@@ -7,48 +7,55 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install XcodeGen and ldid
+      - name: Install Theos, Linux iOS Toolchain & SDK
+        env:
+          CI: "true"
         run: |
-          brew install xcodegen ldid
+          sudo apt-get update
+          sudo apt-get install -y build-essential fakeroot rsync curl perl zip git libxml2 libtinfo6 xz-utils
+          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          mkdir -p "$HOME/theos/toolchain"
+          curl -sL https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz | tar -xJf - -C "$HOME/theos/toolchain/"
+          "$HOME/theos/bin/install-sdk" latest
+          if ! command -v ldid >/dev/null 2>&1 && [ ! -x "$HOME/theos/toolchain/linux/iphone/bin/ldid" ]; then
+            curl -sL https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_linux_x86_64 -o "$HOME/theos/bin/ldid"
+            chmod +x "$HOME/theos/bin/ldid"
+          fi
+          ls -la "$HOME/theos/sdks"
+          ls -la "$HOME/theos/toolchain/linux/iphone/bin" | head -n 30
 
-      - name: Generate Xcode project
+      - name: Build TrollRemote.app with Theos
         run: |
-          xcodegen generate
+          export PATH="$THEOS/toolchain/linux/iphone/bin:$THEOS/bin:$PATH"
+          make FINALPACKAGE=1
 
-      - name: Build unsigned iOS app (arm64)
+      - name: Sign with TrollStore entitlements and package TIPA/IPA
         run: |
-          xcodebuild \
-            -project TrollRemote.xcodeproj \
-            -scheme TrollRemote \
-            -configuration Release \
-            -sdk iphoneos \
-            -arch arm64 \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            AD_HOC_CODE_SIGNING_ALLOWED=YES \
-            SYMROOT=build \
-            build
-
-      - name: Sign binary with TrollStore entitlements (ldid)
-        run: |
-          APP_PATH="build/Release-iphoneos/TrollRemote.app"
-          ldid -STrollRemote.entitlements "$APP_PATH/TrollRemote"
-          ldid -e "$APP_PATH/TrollRemote"
-
-      - name: Package IPA
-        run: |
+          export PATH="$THEOS/toolchain/linux/iphone/bin:$THEOS/bin:$PATH"
+          APP_DIR=".theos/obj/TrollRemote.app"
+          if [ ! -d "$APP_DIR" ]; then
+            APP_DIR="$(find .theos -maxdepth 3 -type d -name 'TrollRemote.app' | head -n 1)"
+          fi
+          echo "Found app bundle: $APP_DIR"
+          ls -la "$APP_DIR"
+          cp Resources/Info.plist "$APP_DIR/Info.plist"
+          ldid -STrollRemote.entitlements "$APP_DIR/TrollRemote"
+          ldid -e "$APP_DIR/TrollRemote"
           mkdir -p Payload
-          cp -r build/Release-iphoneos/TrollRemote.app Payload/
-          zip -r TrollRemote.ipa Payload
+          cp -r "$APP_DIR" Payload/
+          zip -r TrollRemote.tipa Payload
+          cp TrollRemote.tipa TrollRemote.ipa
 
-      - name: Upload TrollRemote.ipa Artifact
+      - name: Upload TrollRemote TIPA & IPA
         uses: actions/upload-artifact@v4
         with:
-          name: TrollRemote-ipa
-          path: TrollRemote.ipa
+          name: TrollRemote-tipa
+          path: |
+            TrollRemote.tipa
+            TrollRemote.ipa

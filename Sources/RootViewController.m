@@ -1,0 +1,267 @@
+#import "RootViewController.h"
+#import "HIDBridge.h"
+#import "KeepAliveManager.h"
+
+@interface RootViewController ()
+@property (nonatomic, assign) BOOL serviceRunning;
+@property (nonatomic, copy) NSString *statusText;
+@property (nonatomic, assign) double edgeMargin;
+@property (nonatomic, assign) double swipeDuration;
+@property (nonatomic, assign) NSTimeInterval lastEventTimestamp;
+@property (nonatomic, strong) NSMutableArray<NSString *> *logs;
+@property (nonatomic, strong) NSDateFormatter *timeFormatter;
+@property (nonatomic, strong) NSArray<NSDictionary<NSString *, NSString *> *> *keyMapRows;
+@property (nonatomic, strong) NSArray<NSDictionary<NSString *, id> *> *testActions;
+@end
+
+@implementation RootViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"遥控助手";
+    self.edgeMargin = 0.12;
+    self.swipeDuration = 0.16;
+    self.statusText = @"未启动（打开上方开关开始后台监听）";
+    self.logs = [NSMutableArray array];
+
+    self.timeFormatter = [[NSDateFormatter alloc] init];
+    self.timeFormatter.dateFormat = @"HH:mm:ss";
+
+    self.keyMapRows = @[
+        @{@"key": @"方向 ↑ / ↓", @"desc": @"屏幕下滑 / 上滑（刷抖音切视频）"},
+        @{@"key": @"方向 ← / →", @"desc": @"点屏幕左 / 右侧（看小说翻页）"},
+        @{@"key": @"中间确认 OK", @"desc": @"点屏幕中央（暂停 / 呼出菜单）"},
+        @{@"key": @"返回键 ←",   @"desc": @"双击屏幕中央（抖音点赞）"},
+    ];
+
+    self.testActions = @[
+        @{@"title": @"测试屏幕下滑 ↑（抖音上一条）", @"tag": @(1)},
+        @{@"title": @"测试屏幕上滑 ↓（抖音下一条）", @"tag": @(2)},
+        @{@"title": @"测试点击左侧（小说上一页）",   @"tag": @(3)},
+        @{@"title": @"测试点击右侧（小说下一页）",   @"tag": @(4)},
+        @{@"title": @"测试点击中央（暂停/菜单）",    @"tag": @(5)},
+        @{@"title": @"测试双击中央（抖音点赞）",     @"tag": @(6)},
+    ];
+
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"清空日志"
+                                         style:UIBarButtonItemStylePlain
+                                        target:self
+                                        action:@selector(clearLogsTapped)];
+
+    __weak typeof(self) weakSelf = self;
+    [HIDBridge shared].onKeyEvent = ^(uint32_t usagePage, uint32_t usage, BOOL isDown) {
+        [weakSelf handleHIDKeyWithPage:usagePage usage:usage isDown:isDown];
+    };
+}
+
+#pragma mark - Service Control
+
+- (void)serviceSwitchChanged:(UISwitch *)sender {
+    if (sender.isOn) {
+        NSString *errMsg = nil;
+        BOOL ok = [[HIDBridge shared] startListeningWithError:&errMsg];
+        if (ok) {
+            [[KeepAliveManager shared] start];
+            self.serviceRunning = YES;
+            self.statusText = @"运行中 · 静音保活已开启，可直接切去抖音或小说 App";
+            [self appendLog:@"服务已启动（IOKit 监听就绪）"];
+        } else {
+            self.serviceRunning = NO;
+            sender.on = NO;
+            self.statusText = errMsg ?: @"启动失败（请确认通过巨魔安装）";
+            [self appendLog:[NSString stringWithFormat:@"启动失败：%@", self.statusText]];
+        }
+    } else {
+        [[HIDBridge shared] stopListening];
+        [[KeepAliveManager shared] stop];
+        self.serviceRunning = NO;
+        self.statusText = @"已停止";
+        [self appendLog:@"服务已停止"];
+    }
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:0]
+                  withRowAnimation:UITableViewRowAnimationNone];
+}
+
+- (void)edgeSliderChanged:(UISlider *)slider {
+    self.edgeMargin = (double)slider.value;
+    UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:2]];
+    if (cell) {
+        cell.textLabel.text = [NSString stringWithFormat:@"小说翻页点击距边缘：%d%%", (int)(self.edgeMargin * 100)];
+    }
+}
+
+- (void)clearLogsTapped {
+    [self.logs removeAllObjects];
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:4]
+                  withRowAnimation:UITableViewRowAnimationAutomatic];
+}
+
+#pragma mark - Touch Actions
+
+- (void)performTestActionTag:(NSInteger)tag {
+    HIDBridge *hid = [HIDBridge shared];
+    switch (tag) {
+        case 1: [hid swipeFromX:0.50 y:0.24 toX:0.50 y:0.80 duration:self.swipeDuration]; break;
+        case 2: [hid swipeFromX:0.50 y:0.78 toX:0.50 y:0.22 duration:self.swipeDuration]; break;
+        case 3: [hid tapAtNormalizedX:self.edgeMargin y:0.50]; break;
+        case 4: [hid tapAtNormalizedX:(1.0 - self.edgeMargin) y:0.50]; break;
+        case 5: [hid tapAtNormalizedX:0.50 y:0.50]; break;
+        case 6: [hid doubleTapAtNormalizedX:0.50 y:0.48]; break;
+        default: break;
+    }
+}
+
+- (void)handleHIDKeyWithPage:(uint32_t)page usage:(uint32_t)usage isDown:(BOOL)isDown {
+    if (!isDown) return;
+
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - self.lastEventTimestamp < 0.12) return;
+    self.lastEventTimestamp = now;
+
+    NSString *actionDesc = @"未映射（仅记录键码）";
+
+    if ((page == 0x07 && usage == 0x52) || (page == 0x0C && usage == 0x42)) {
+        [self performTestActionTag:1];
+        actionDesc = @"屏幕下滑（抖音上一条）";
+    } else if ((page == 0x07 && usage == 0x51) || (page == 0x0C && usage == 0x43)) {
+        [self performTestActionTag:2];
+        actionDesc = @"屏幕上滑（抖音下一条）";
+    } else if ((page == 0x07 && usage == 0x50) || (page == 0x0C && usage == 0x44)) {
+        [self performTestActionTag:3];
+        actionDesc = @"点击左侧（小说上一页）";
+    } else if ((page == 0x07 && usage == 0x4F) || (page == 0x0C && usage == 0x45)) {
+        [self performTestActionTag:4];
+        actionDesc = @"点击右侧（小说下一页）";
+    } else if ((page == 0x07 && (usage == 0x28 || usage == 0x2C)) ||
+               (page == 0x0C && (usage == 0x41 || usage == 0xCD))) {
+        [self performTestActionTag:5];
+        actionDesc = @"点击中央（暂停/呼出菜单）";
+    } else if ((page == 0x07 && usage == 0x29) || (page == 0x0C && usage == 0x224)) {
+        [self performTestActionTag:6];
+        actionDesc = @"双击中央（抖音点赞）";
+    }
+
+    NSString *line = [NSString stringWithFormat:@"Page=0x%02X Usage=0x%02X → %@", page, usage, actionDesc];
+    [self appendLog:line];
+}
+
+- (void)appendLog:(NSString *)text {
+    NSString *ts = [self.timeFormatter stringFromDate:[NSDate date]];
+    [self.logs insertObject:[NSString stringWithFormat:@"[%@] %@", ts, text] atIndex:0];
+    if (self.logs.count > 40) {
+        [self.logs removeLastObject];
+    }
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:4]
+                  withRowAnimation:UITableViewRowAnimationNone];
+}
+
+#pragma mark - UITableViewDataSource
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return 5;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    switch (section) {
+        case 0: return 1;
+        case 1: return self.keyMapRows.count;
+        case 2: return 1;
+        case 3: return self.testActions.count;
+        case 4: return MAX((NSInteger)self.logs.count, 1);
+        default: return 0;
+    }
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    switch (section) {
+        case 0: return @"后台遥控服务";
+        case 1: return @"通用键位（免模式切换）";
+        case 2: return @"触控区域微调";
+        case 3: return @"触控注入自测（点任意一行验证）";
+        case 4: return @"实时按键抓包日志";
+        default: return nil;
+    }
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section == 0) {
+        return self.statusText;
+    }
+    return nil;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == 0) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.textLabel.text = @"开启遥控后台服务";
+        cell.textLabel.font = [UIFont boldSystemFontOfSize:16];
+        UISwitch *sw = [[UISwitch alloc] init];
+        sw.on = self.serviceRunning;
+        [sw addTarget:self action:@selector(serviceSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = sw;
+        return cell;
+    }
+
+    if (indexPath.section == 1) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        NSDictionary *item = self.keyMapRows[indexPath.row];
+        cell.textLabel.text = item[@"key"];
+        cell.textLabel.font = [UIFont boldSystemFontOfSize:15];
+        cell.detailTextLabel.text = item[@"desc"];
+        cell.detailTextLabel.font = [UIFont systemFontOfSize:13];
+        cell.detailTextLabel.adjustsFontSizeToFitWidth = YES;
+        return cell;
+    }
+
+    if (indexPath.section == 2) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.textLabel.text = [NSString stringWithFormat:@"小说翻页点击距边缘：%d%%", (int)(self.edgeMargin * 100)];
+        cell.textLabel.font = [UIFont systemFontOfSize:14];
+        UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 140, 30)];
+        slider.minimumValue = 0.05f;
+        slider.maximumValue = 0.30f;
+        slider.value = (float)self.edgeMargin;
+        [slider addTarget:self action:@selector(edgeSliderChanged:) forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = slider;
+        return cell;
+    }
+
+    if (indexPath.section == 3) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+        NSDictionary *item = self.testActions[indexPath.row];
+        cell.textLabel.text = item[@"title"];
+        cell.textLabel.textColor = [UIColor systemBlueColor];
+        cell.textLabel.font = [UIFont systemFontOfSize:15];
+        return cell;
+    }
+
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    cell.textLabel.numberOfLines = 0;
+    if (self.logs.count == 0) {
+        cell.textLabel.text = @"开启服务后，按遥控器任意按键会在这里显示原始 HID 键码";
+        cell.textLabel.textColor = [UIColor secondaryLabelColor];
+        cell.textLabel.font = [UIFont systemFontOfSize:13];
+    } else {
+        cell.textLabel.text = self.logs[indexPath.row];
+        cell.textLabel.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
+    }
+    return cell;
+}
+
+#pragma mark - UITableViewDelegate
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 3) {
+        NSInteger tag = [self.testActions[indexPath.row][@"tag"] integerValue];
+        [self performTestActionTag:tag];
+        [self appendLog:[NSString stringWithFormat:@"手动自测：%@", self.testActions[indexPath.row][@"title"]]];
+    }
+}
+
+@end

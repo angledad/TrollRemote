@@ -1,5 +1,6 @@
 #import "HIDBridge.h"
 #import <dlfcn.h>
+#import <unistd.h>
 #import <mach/mach_time.h>
 
 // IOKit private HID types & constants (ARM64 iOS)
