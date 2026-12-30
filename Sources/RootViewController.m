@@ -18,29 +18,30 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"遥控助手";
+    self.title = @"遥控助手 v5";
     self.edgeMargin = 0.12;
-    self.swipeDuration = 0.16;
-    self.statusText = @"未启动（打开上方开关开始后台监听）";
+    self.swipeDuration = 0.18;
+    self.statusText = @"未启动（打开上方开关开始后台接管谷歌遥控器）";
     self.logs = [NSMutableArray array];
 
     self.timeFormatter = [[NSDateFormatter alloc] init];
     self.timeFormatter.dateFormat = @"HH:mm:ss";
 
     self.keyMapRows = @[
-        @{@"key": @"方向 ↑ / ↓", @"desc": @"屏幕下滑 / 上滑（刷抖音切视频）"},
-        @{@"key": @"方向 ← / →", @"desc": @"点屏幕左 / 右侧（看小说翻页）"},
-        @{@"key": @"中间确认 OK", @"desc": @"点屏幕中央（暂停 / 呼出菜单）"},
-        @{@"key": @"返回键 ←",   @"desc": @"双击屏幕中央（抖音点赞）"},
+        @{@"key": @"方向 ↑ / ↓ (03/04)", @"desc": @"屏幕下滑 / 上滑（刷抖音切视频）"},
+        @{@"key": @"方向 ← / → (05/06)", @"desc": @"点屏幕左 / 右侧（看小说翻页）"},
+        @{@"key": @"中间 OK (07)",       @"desc": @"点屏幕中央（暂停 / 呼出菜单）"},
+        @{@"key": @"返回/YT (0B/0E)",    @"desc": @"双击屏幕中央（抖音点赞）"},
     ];
 
     self.testActions = @[
-        @{@"title": @"测试屏幕下滑 ↑（抖音上一条）", @"tag": @(1)},
-        @{@"title": @"测试屏幕上滑 ↓（抖音下一条）", @"tag": @(2)},
-        @{@"title": @"测试点击左侧（小说上一页）",   @"tag": @(3)},
-        @{@"title": @"测试点击右侧（小说下一页）",   @"tag": @(4)},
-        @{@"title": @"测试点击中央（暂停/菜单）",    @"tag": @(5)},
-        @{@"title": @"测试双击中央（抖音点赞）",     @"tag": @(6)},
+        @{@"title": @"测试方案0：AXBackBoard 点坐标上滑（并设为默认）",   @"tag": @(100)},
+        @{@"title": @"测试方案1：AXBackBoard 像素坐标上滑（并设为默认）", @"tag": @(101)},
+        @{@"title": @"测试方案2：AXBackBoard 归一化上滑（并设为默认）",   @"tag": @(102)},
+        @{@"title": @"测试方案3：AXPIFingerSender 上滑（并设为默认）",    @"tag": @(103)},
+        @{@"title": @"测试点击左侧（小说上一页）",                        @"tag": @(3)},
+        @{@"title": @"测试点击右侧（小说下一页）",                        @"tag": @(4)},
+        @{@"title": @"测试双击中央（抖音点赞）",                          @"tag": @(6)},
     ];
 
     self.navigationItem.rightBarButtonItem =
@@ -58,28 +59,6 @@
     };
 }
 
-- (BOOL)canBecomeFirstResponder {
-    return YES;
-}
-
-- (void)viewDidAppear:(BOOL)animated {
-    [super viewDidAppear:animated];
-    [self becomeFirstResponder];
-}
-
-- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
-    for (UIPress *press in presses) {
-        UIKey *key = press.key;
-        if (key) {
-            [self appendLog:[NSString stringWithFormat:@"[UIKit] keyCode=%ld chars='%@'",
-                             (long)key.keyCode, key.charactersIgnoringModifiers ?: @""]];
-        } else {
-            [self appendLog:[NSString stringWithFormat:@"[UIKit] pressType=%ld", (long)press.type]];
-        }
-    }
-    [super pressesBegan:presses withEvent:event];
-}
-
 #pragma mark - Service Control
 
 - (void)serviceSwitchChanged:(UISwitch *)sender {
@@ -89,12 +68,12 @@
         if (ok) {
             [[KeepAliveManager shared] start];
             self.serviceRunning = YES;
-            self.statusText = @"运行中 · 静音保活已开启，可直接切去抖音或小说 App";
-            [self appendLog:@"服务已启动（IOKit 监听就绪）"];
+            self.statusText = @"运行中 · 谷歌遥控器 BLE 直连 + 静音保活已开启";
+            [self appendLog:@"服务已启动"];
         } else {
             self.serviceRunning = NO;
             sender.on = NO;
-            self.statusText = errMsg ?: @"启动失败（请确认通过巨魔安装）";
+            self.statusText = errMsg ?: @"启动失败";
             [self appendLog:[NSString stringWithFormat:@"启动失败：%@", self.statusText]];
         }
     } else {
@@ -122,10 +101,16 @@
                   withRowAnimation:UITableViewRowAnimationAutomatic];
 }
 
-#pragma mark - Touch Actions
+#pragma mark - Actions
 
-- (void)performTestActionTag:(NSInteger)tag {
+- (void)performActionTag:(NSInteger)tag {
     HIDBridge *hid = [HIDBridge shared];
+    if (tag >= 100 && tag <= 103) {
+        NSInteger mode = tag - 100;
+        hid.touchMode = mode;
+        [hid testSwipeWithMode:mode];
+        return;
+    }
     switch (tag) {
         case 1: [hid swipeFromX:0.50 y:0.24 toX:0.50 y:0.80 duration:self.swipeDuration]; break;
         case 2: [hid swipeFromX:0.50 y:0.78 toX:0.50 y:0.22 duration:self.swipeDuration]; break;
@@ -141,34 +126,60 @@
     if (!isDown) return;
 
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (now - self.lastEventTimestamp < 0.12) return;
+    if (now - self.lastEventTimestamp < 0.10) return;
     self.lastEventTimestamp = now;
 
-    NSString *actionDesc = @"未映射（仅记录键码）";
+    NSString *keyLabel = [NSString stringWithFormat:@"0x%02X", usage];
+    NSString *actionDesc = @"暂未绑定动作";
 
-    if ((page == 0x07 && usage == 0x52) || (page == 0x0C && usage == 0x42)) {
-        [self performTestActionTag:1];
-        actionDesc = @"屏幕下滑（抖音上一条）";
-    } else if ((page == 0x07 && usage == 0x51) || (page == 0x0C && usage == 0x43)) {
-        [self performTestActionTag:2];
-        actionDesc = @"屏幕上滑（抖音下一条）";
-    } else if ((page == 0x07 && usage == 0x50) || (page == 0x0C && usage == 0x44)) {
-        [self performTestActionTag:3];
-        actionDesc = @"点击左侧（小说上一页）";
-    } else if ((page == 0x07 && usage == 0x4F) || (page == 0x0C && usage == 0x45)) {
-        [self performTestActionTag:4];
-        actionDesc = @"点击右侧（小说下一页）";
-    } else if ((page == 0x07 && (usage == 0x28 || usage == 0x2C)) ||
-               (page == 0x0C && (usage == 0x41 || usage == 0xCD))) {
-        [self performTestActionTag:5];
-        actionDesc = @"点击中央（暂停/呼出菜单）";
-    } else if ((page == 0x07 && usage == 0x29) || (page == 0x0C && usage == 0x224)) {
-        [self performTestActionTag:6];
-        actionDesc = @"双击中央（抖音点赞）";
+    if (page == 0xCC) {
+        switch (usage) {
+            case 0x03:
+                keyLabel = @"上 ↑";
+                [self performActionTag:1];
+                actionDesc = @"屏幕下滑（抖音上一条）";
+                break;
+            case 0x04:
+                keyLabel = @"下 ↓";
+                [self performActionTag:2];
+                actionDesc = @"屏幕上滑（抖音下一条）";
+                break;
+            case 0x05:
+                keyLabel = @"左 ←";
+                [self performActionTag:3];
+                actionDesc = @"点左侧（小说上一页）";
+                break;
+            case 0x06:
+                keyLabel = @"右 →";
+                [self performActionTag:4];
+                actionDesc = @"点右侧（小说下一页）";
+                break;
+            case 0x07:
+                keyLabel = @"中间 OK";
+                [self performActionTag:5];
+                actionDesc = @"点中央（暂停/呼出菜单）";
+                break;
+            case 0x0B:
+                keyLabel = @"返回 ←";
+                [self performActionTag:6];
+                actionDesc = @"双击中央（抖音点赞）";
+                break;
+            case 0x0E:
+                keyLabel = @"YouTube";
+                [self performActionTag:6];
+                actionDesc = @"双击中央（抖音点赞）";
+                break;
+            case 0x09: keyLabel = @"语音黑键"; break;
+            case 0x0A: keyLabel = @"主页 ⌂"; break;
+            case 0x08: keyLabel = @"静音"; break;
+            case 0x0F: keyLabel = @"Netflix"; break;
+            case 0x01: keyLabel = @"电源"; break;
+            case 0x11: keyLabel = @"信号源"; break;
+            default: break;
+        }
     }
 
-    NSString *line = [NSString stringWithFormat:@"[%@] Page=0x%02X Usage=0x%02X → %@", source, page, usage, actionDesc];
-    [self appendLog:line];
+    [self appendLog:[NSString stringWithFormat:@"[遥控] %@ → %@", keyLabel, actionDesc]];
 }
 
 - (void)appendLog:(NSString *)text {
@@ -201,19 +212,16 @@
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     switch (section) {
         case 0: return @"后台遥控服务";
-        case 1: return @"通用键位（免模式切换）";
+        case 1: return @"已破译的谷歌遥控器键位";
         case 2: return @"触控区域微调";
-        case 3: return @"触控注入自测（点任意一行验证）";
-        case 4: return @"实时按键抓包日志";
+        case 3: return @"触控引擎对比测试（点哪行会滚就选哪行）";
+        case 4: return @"实时状态与按键日志";
         default: return nil;
     }
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) {
-        return self.statusText;
-    }
-    return nil;
+    return (section == 0) ? self.statusText : nil;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -234,9 +242,9 @@
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         NSDictionary *item = self.keyMapRows[indexPath.row];
         cell.textLabel.text = item[@"key"];
-        cell.textLabel.font = [UIFont boldSystemFontOfSize:15];
+        cell.textLabel.font = [UIFont boldSystemFontOfSize:14];
         cell.detailTextLabel.text = item[@"desc"];
-        cell.detailTextLabel.font = [UIFont systemFontOfSize:13];
+        cell.detailTextLabel.font = [UIFont systemFontOfSize:12];
         cell.detailTextLabel.adjustsFontSizeToFitWidth = YES;
         return cell;
     }
@@ -260,7 +268,8 @@
         NSDictionary *item = self.testActions[indexPath.row];
         cell.textLabel.text = item[@"title"];
         cell.textLabel.textColor = [UIColor systemBlueColor];
-        cell.textLabel.font = [UIFont systemFontOfSize:15];
+        cell.textLabel.font = [UIFont systemFontOfSize:14];
+        cell.textLabel.adjustsFontSizeToFitWidth = YES;
         return cell;
     }
 
@@ -268,7 +277,7 @@
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     cell.textLabel.numberOfLines = 0;
     if (self.logs.count == 0) {
-        cell.textLabel.text = @"开启服务后，按遥控器任意按键会在这里显示原始 HID 键码";
+        cell.textLabel.text = @"打开开关后，按谷歌遥控器按键将实时显示并触发操作";
         cell.textLabel.textColor = [UIColor secondaryLabelColor];
         cell.textLabel.font = [UIFont systemFontOfSize:13];
     } else {
@@ -284,8 +293,8 @@
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.section == 3) {
         NSInteger tag = [self.testActions[indexPath.row][@"tag"] integerValue];
-        [self performTestActionTag:tag];
-        [self appendLog:[NSString stringWithFormat:@"手动自测：%@", self.testActions[indexPath.row][@"title"]]];
+        [self performActionTag:tag];
+        [self appendLog:[NSString stringWithFormat:@"执行：%@", self.testActions[indexPath.row][@"title"]]];
     }
 }
 

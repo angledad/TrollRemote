@@ -10,10 +10,11 @@ typedef void (^HIDDiagCallback)(NSString *message);
 + (instancetype)shared;
 
 @property (nonatomic, readonly) BOOL isListening;
-@property (nonatomic, readonly) BOOL isIOKitReady;
-@property (nonatomic, readonly) uint64_t detectedTouchSenderID;
 @property (nonatomic, copy, nullable) HIDKeyCallback onKeyEvent;
 @property (nonatomic, copy, nullable) HIDDiagCallback onDiagnosticLog;
+
+/// 0 = AXBackBoard Points, 1 = AXBackBoard Pixels, 2 = AXBackBoard Normalized, 3 = AXPIFingerEventSender
+@property (nonatomic, assign) NSInteger touchMode;
 
 - (BOOL)startListeningWithError:(NSString * _Nullable * _Nullable)errorOut;
 - (void)stopListening;
@@ -26,6 +27,8 @@ typedef void (^HIDDiagCallback)(NSString *message);
                toX:(double)endX
                  y:(double)endY
           duration:(double)durationSec;
+
+- (void)testSwipeWithMode:(NSInteger)mode;
 
 @end
 
