@@ -104,6 +104,7 @@ static const uint64_t kTouchSenderID = 0x8000000817319372ULL;
 }
 @property (nonatomic, readwrite) BOOL isListening;
 @property (nonatomic, readwrite) BOOL isIOKitReady;
+- (void)handleRawEvent:(IOHIDEventRef)event;
 @end
 
 static void sHIDEventCallback(void *target,
