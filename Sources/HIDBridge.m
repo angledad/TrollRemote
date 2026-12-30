@@ -24,6 +24,8 @@ typedef IOHIDEventSystemClientRef (*fn_IOHIDEventSystemClientCreateWithType)(CFA
                                                                              CFDictionaryRef attributes);
 typedef void (*fn_IOHIDEventSystemClientSetMatching)(IOHIDEventSystemClientRef client,
                                                      CFDictionaryRef match);
+typedef void (*fn_IOHIDEventSystemClientSetMatchingMultiple)(IOHIDEventSystemClientRef client,
+                                                             CFArrayRef matches);
 typedef void (*fn_IOHIDEventSystemClientScheduleWithRunLoop)(IOHIDEventSystemClientRef client,
                                                              CFRunLoopRef runloop,
                                                              CFStringRef mode);
@@ -132,6 +134,7 @@ static const uint64_t kFallbackTouchSenderID = 0x8000000817319372ULL;
     fn_IOHIDEventSystemClientCreate _createClient;
     fn_IOHIDEventSystemClientCreateWithType _createClientWithType;
     fn_IOHIDEventSystemClientSetMatching _setMatching;
+    fn_IOHIDEventSystemClientSetMatchingMultiple _setMatchingMultiple;
     fn_IOHIDEventSystemClientScheduleWithRunLoop _schedule;
     fn_IOHIDEventSystemClientUnscheduleWithRunLoop _unschedule;
     fn_IOHIDEventSystemClientRegisterEventCallback _registerCb;
@@ -225,6 +228,7 @@ static void sHIDManagerValueCallback(void *context, int result, void *sender, IO
     _createClient         = dlsym(_iokitHandle, "IOHIDEventSystemClientCreate");
     _createClientWithType = dlsym(_iokitHandle, "IOHIDEventSystemClientCreateWithType");
     _setMatching          = dlsym(_iokitHandle, "IOHIDEventSystemClientSetMatching");
+    _setMatchingMultiple  = dlsym(_iokitHandle, "IOHIDEventSystemClientSetMatchingMultiple");
     _schedule             = dlsym(_iokitHandle, "IOHIDEventSystemClientScheduleWithRunLoop");
     _unschedule           = dlsym(_iokitHandle, "IOHIDEventSystemClientUnscheduleWithRunLoop");
     _registerCb           = dlsym(_iokitHandle, "IOHIDEventSystemClientRegisterEventCallback");
@@ -276,35 +280,49 @@ static void sHIDManagerValueCallback(void *context, int result, void *sender, IO
         CFArrayRef services = _copyServices(_listenClient);
         if (services) {
             CFIndex count = CFArrayGetCount(services);
-            NSMutableArray<NSString *> *found = [NSMutableArray array];
+            NSMutableArray<NSString *> *btList = [NSMutableArray array];
             for (CFIndex i = 0; i < count; i++) {
                 IOHIDServiceClientRef svc = (IOHIDServiceClientRef)CFArrayGetValueAtIndex(services, i);
-                CFTypeRef prod = _copyServiceProp(svc, CFSTR("Product"));
-                CFTypeRef vid  = _copyServiceProp(svc, CFSTR("VendorID"));
-                CFTypeRef pid  = _copyServiceProp(svc, CFSTR("ProductID"));
-                NSString *name = prod ? [NSString stringWithFormat:@"%@", (__bridge id)prod] : nil;
+                CFTypeRef prod   = _copyServiceProp(svc, CFSTR("Product"));
+                CFTypeRef trans  = _copyServiceProp(svc, CFSTR("Transport"));
+                CFTypeRef vid    = _copyServiceProp(svc, CFSTR("VendorID"));
+                CFTypeRef pid    = _copyServiceProp(svc, CFSTR("ProductID"));
+                CFTypeRef page   = _copyServiceProp(svc, CFSTR("PrimaryUsagePage"));
+                CFTypeRef usage  = _copyServiceProp(svc, CFSTR("PrimaryUsage"));
+
+                NSString *name = prod ? [NSString stringWithFormat:@"%@", (__bridge id)prod] : @"<无名>";
+                NSString *transStr = trans ? [NSString stringWithFormat:@"%@", (__bridge id)trans] : @"";
                 id vidObj = vid ? (__bridge id)vid : nil;
                 id pidObj = pid ? (__bridge id)pid : nil;
-                BOOL isGoogleVid = ([vidObj isKindOfClass:[NSNumber class]] && [((NSNumber *)vidObj) intValue] == 0x18D1);
-                if (name && ([name rangeOfString:@"Remote" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                             [name rangeOfString:@"Chromecast" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                             [name rangeOfString:@"Keyboard" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                             isGoogleVid)) {
-                    [found addObject:[NSString stringWithFormat:@"%@ (%@:%@)", name, vidObj ?: @"?", pidObj ?: @"?"]];
+                id pageObj = page ? (__bridge id)page : nil;
+                id usageObj = usage ? (__bridge id)usage : nil;
+
+                int vidInt = [vidObj isKindOfClass:[NSNumber class]] ? [((NSNumber *)vidObj) intValue] : 0;
+                BOOL isBT = ([transStr rangeOfString:@"Blue" options:NSCaseInsensitiveSearch].location != NSNotFound);
+                BOOL isNonApple = (vidInt != 0 && vidInt != 0x05AC);
+                BOOL isKbdPage = ([pageObj isKindOfClass:[NSNumber class]] &&
+                                  ([((NSNumber *)pageObj) intValue] == 0x07 || [((NSNumber *)pageObj) intValue] == 0x0C));
+
+                if (isBT || isNonApple || isKbdPage) {
+                    [btList addObject:[NSString stringWithFormat:@"%@ [%@ V:%@ P:%@ Pg:%@ U:%@]",
+                                       name, transStr, vidObj ?: @"-", pidObj ?: @"-", pageObj ?: @"-", usageObj ?: @"-"]];
                 }
                 if (prod) CFRelease(prod);
+                if (trans) CFRelease(trans);
                 if (vid) CFRelease(vid);
                 if (pid) CFRelease(pid);
+                if (page) CFRelease(page);
+                if (usage) CFRelease(usage);
             }
             CFRelease(services);
-            if (found.count > 0) {
-                [self emitDiag:[NSString stringWithFormat:@"IOHIDService 发现 %ld 个服务，匹配遥控器：%@",
-                                (long)count, [found componentsJoinedByString:@", "]]];
-            } else {
-                [self emitDiag:[NSString stringWithFormat:@"IOHIDService 共 %ld 个服务（未匹配到 Remote/18D1）", (long)count]];
+            [self emitDiag:[NSString stringWithFormat:@"IOHIDService 共 %ld 个，蓝牙/键盘类 %lu 个",
+                            (long)count, (unsigned long)btList.count]];
+            NSUInteger limit = MIN(btList.count, (NSUInteger)8);
+            for (NSUInteger j = 0; j < limit; j++) {
+                [self emitDiag:[NSString stringWithFormat:@"  · %@", btList[j]]];
             }
         } else {
-            [self emitDiag:@"IOHIDServiceCopyServices 返回空（无权限或未匹配）"];
+            [self emitDiag:@"IOHIDServiceCopyServices 返回空"];
         }
     }
 }
@@ -337,8 +355,19 @@ static void sHIDManagerValueCallback(void *context, int result, void *sender, IO
         return NO;
     }
 
-    if (_setMatching) {
-        _setMatching(_listenClient, NULL);
+    // IMPORTANT: On iOS 16, passing NULL to SetMatching clears matching! Pass an array of matching dicts.
+    if (_setMatchingMultiple) {
+        NSArray *matches = @[
+            @{@"PrimaryUsagePage": @(0x01)}, // Generic Desktop (D-Pad / System)
+            @{@"PrimaryUsagePage": @(0x07)}, // Keyboard
+            @{@"PrimaryUsagePage": @(0x0C)}, // Consumer (TV Remote / Media)
+            @{@"PrimaryUsagePage": @(0x0D)}, // Digitizer (Touchscreen for real SenderID)
+            @{@"Transport": @"BluetoothLowEnergy"},
+            @{@"Transport": @"Bluetooth"}
+        ];
+        _setMatchingMultiple(_listenClient, (__bridge CFArrayRef)matches);
+    } else if (_setMatching) {
+        _setMatching(_listenClient, (__bridge CFDictionaryRef)@{});
     }
     _schedule(_listenClient, CFRunLoopGetMain(), kCFRunLoopCommonModes);
     _registerCb(_listenClient, sHIDEventCallback, (__bridge void *)self, NULL);
@@ -416,10 +445,10 @@ static void sHIDManagerValueCallback(void *context, int result, void *sender, IO
         return;
     }
 
-    // Log button or vendor-defined events so we never miss non-standard remote buttons
-    if (type == kHIDEventTypeButton || type == kHIDEventTypeVendorDefined) {
+    // Log any other non-sensor HID event types (ignore digitizer/accel/gyro/ambient light/compass)
+    if (type != 11 && type != 12 && type != 13 && type != 14 && type != 15 && type != 20 && type != 21 && type != 25) {
         uint64_t sid = _getSenderID ? _getSenderID(event) : 0;
-        [self emitDiag:[NSString stringWithFormat:@"捕获非键盘事件 Type=%u Sender=0x%llX", type, sid]];
+        [self emitDiag:[NSString stringWithFormat:@"捕获事件 Type=%u Sender=0x%llX", type, sid]];
     }
 }
 
