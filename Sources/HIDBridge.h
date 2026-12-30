@@ -26,6 +26,11 @@ typedef void (^HIDStatusCallback)(NSString *status, BOOL connected);
                  y:(double)endY
           duration:(double)durationSec;
 
+/// Adjusts system media volume by delta (e.g., +0.05 / -0.05); returns new volume (0.0 ~ 1.0)
+- (float)adjustMediaVolumeBy:(float)delta;
+/// Toggles mute / restore previous media volume; returns new volume
+- (float)toggleMuteMediaVolume;
+
 @end
 
 NS_ASSUME_NONNULL_END

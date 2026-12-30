@@ -39,6 +39,8 @@ static NSString *const kPrefSwipeDuration = @"TrollRemote_SwipeDuration";
         @{@"key": @"方向 ← / →",  @"desc": @"看小说 上一页 / 下一页"},
         @{@"key": @"中间确认 OK", @"desc": @"点中央（暂停 / 呼出阅读菜单）"},
         @{@"key": @"返回 / YT",   @"desc": @"双击屏幕中央（抖音点赞）"},
+        @{@"key": @"侧边 音量+/-", @"desc": @"调节系统音量（每次 ±5%）"},
+        @{@"key": @"静音键",      @"desc": @"一键静音 / 恢复原音量"},
     ];
 
     self.navigationItem.rightBarButtonItem =
@@ -134,6 +136,21 @@ static NSString *const kPrefSwipeDuration = @"TrollRemote_SwipeDuration";
             [hid doubleTapAtNormalizedX:0.50 y:0.48];
             logText = (code == 0x0B) ? @"返回 → 双击点赞" : @"YouTube → 双击点赞";
             break;
+        case 0x0C: { // Side Volume Up (+5%)
+            float v = [hid adjustMediaVolumeBy:0.05f];
+            logText = [NSString stringWithFormat:@"音量 + → %d%%", (int)roundf(v * 100.0f)];
+            break;
+        }
+        case 0x0D: { // Side Volume Down (-5%)
+            float v = [hid adjustMediaVolumeBy:-0.05f];
+            logText = [NSString stringWithFormat:@"音量 - → %d%%", (int)roundf(v * 100.0f)];
+            break;
+        }
+        case 0x08: { // Mute toggle
+            float v = [hid toggleMuteMediaVolume];
+            logText = (v < 0.01f) ? @"静音 → 已静音 (0%)" : [NSString stringWithFormat:@"静音 → 已恢复 (%d%%)", (int)roundf(v * 100.0f)];
+            break;
+        }
         default:
             return;
     }

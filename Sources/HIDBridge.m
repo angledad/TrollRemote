@@ -1,8 +1,11 @@
 #import "HIDBridge.h"
 #import <UIKit/UIKit.h>
+#import <AVFoundation/AVFoundation.h>
+#import <MediaPlayer/MediaPlayer.h>
 #import <CoreBluetooth/CoreBluetooth.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <math.h>
 #import <unistd.h>
 
 static const unsigned int kAXHandTouchDown = 1;
@@ -18,6 +21,8 @@ static const unsigned int kAXHandTouchLift = 6;
 @property (nonatomic, assign) Class axEventRepClass;
 @property (nonatomic, strong, nullable) CBCentralManager *centralManager;
 @property (nonatomic, strong, nullable) CBPeripheral *remotePeripheral;
+@property (nonatomic, strong, nullable) MPVolumeView *hiddenVolumeView;
+@property (nonatomic, assign) float volumeBeforeMute;
 @end
 
 @implementation HIDBridge
@@ -43,6 +48,8 @@ static const unsigned int kAXHandTouchLift = 6;
 - (void)loadAccessibilityTouchEngine {
     [[NSBundle bundleWithPath:@"/System/Library/PrivateFrameworks/AccessibilityUtilities.framework"] load];
     [[NSBundle bundleWithPath:@"/System/Library/PrivateFrameworks/AccessibilityPhysicalInteraction.framework"] load];
+    [[NSBundle bundleWithPath:@"/System/Library/PrivateFrameworks/MediaExperience.framework"] load];
+    [[NSBundle bundleWithPath:@"/System/Library/PrivateFrameworks/Celestial.framework"] load];
 
     self.axEventRepClass = objc_getClass("AXEventRepresentation");
     Class senderCls = objc_getClass("AXPIEventSender");
@@ -230,6 +237,76 @@ static const unsigned int kAXHandTouchLift = 6;
         }
         [self sendTouchPhase:kAXHandTouchLift nx:endX ny:endY];
     });
+}
+
+#pragma mark - System Media Volume Control (5% Step)
+
+- (id)avSystemController {
+    Class cls = objc_getClass("AVSystemController");
+    if (!cls) return nil;
+    SEL sharedSel = NSSelectorFromString(@"sharedAVSystemController");
+    if ([cls respondsToSelector:sharedSel]) {
+        return ((id (*)(id, SEL))objc_msgSend)(cls, sharedSel);
+    }
+    return nil;
+}
+
+- (float)currentMediaVolume {
+    id ctrl = [self avSystemController];
+    SEL getSel = NSSelectorFromString(@"getVolume:forCategory:");
+    if (ctrl && [ctrl respondsToSelector:getSel]) {
+        float vol = 0.0f;
+        BOOL ok = ((BOOL (*)(id, SEL, float *, NSString *))objc_msgSend)(ctrl, getSel, &vol, @"Audio/Video");
+        if (ok) return vol;
+    }
+    return [AVAudioSession sharedInstance].outputVolume;
+}
+
+- (void)setMediaVolume:(float)targetVol {
+    if (targetVol < 0.0f) targetVol = 0.0f;
+    if (targetVol > 1.0f) targetVol = 1.0f;
+
+    id ctrl = [self avSystemController];
+    SEL setSel = NSSelectorFromString(@"setVolumeTo:forCategory:");
+    if (ctrl && [ctrl respondsToSelector:setSel]) {
+        BOOL ok = ((BOOL (*)(id, SEL, float, NSString *))objc_msgSend)(ctrl, setSel, targetVol, @"Audio/Video");
+        if (ok) return;
+    }
+
+    // Fallback via hidden MPVolumeView slider
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self.hiddenVolumeView) {
+            self.hiddenVolumeView = [[MPVolumeView alloc] initWithFrame:CGRectMake(-1000, -1000, 100, 40)];
+        }
+        for (UIView *sub in self.hiddenVolumeView.subviews) {
+            if ([sub isKindOfClass:[UISlider class]]) {
+                ((UISlider *)sub).value = targetVol;
+                break;
+            }
+        }
+    });
+}
+
+- (float)adjustMediaVolumeBy:(float)delta {
+    float cur = [self currentMediaVolume];
+    float next = roundf((cur + delta) * 100.0f) / 100.0f;
+    if (next < 0.0f) next = 0.0f;
+    if (next > 1.0f) next = 1.0f;
+    [self setMediaVolume:next];
+    return next;
+}
+
+- (float)toggleMuteMediaVolume {
+    float cur = [self currentMediaVolume];
+    if (cur > 0.01f) {
+        self.volumeBeforeMute = cur;
+        [self setMediaVolume:0.0f];
+        return 0.0f;
+    } else {
+        float restore = (self.volumeBeforeMute > 0.01f) ? self.volumeBeforeMute : 0.30f;
+        [self setMediaVolume:restore];
+        return restore;
+    }
 }
 
 @end
