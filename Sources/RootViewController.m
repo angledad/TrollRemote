@@ -18,7 +18,7 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"遥控助手 v5";
+    self.title = @"遥控助手 v6";
     self.edgeMargin = 0.12;
     self.swipeDuration = 0.18;
     self.statusText = @"未启动（打开上方开关开始后台接管谷歌遥控器）";
@@ -35,13 +35,13 @@
     ];
 
     self.testActions = @[
-        @{@"title": @"测试方案0：AXBackBoard 点坐标上滑（并设为默认）",   @"tag": @(100)},
-        @{@"title": @"测试方案1：AXBackBoard 像素坐标上滑（并设为默认）", @"tag": @(101)},
-        @{@"title": @"测试方案2：AXBackBoard 归一化上滑（并设为默认）",   @"tag": @(102)},
-        @{@"title": @"测试方案3：AXPIFingerSender 上滑（并设为默认）",    @"tag": @(103)},
-        @{@"title": @"测试点击左侧（小说上一页）",                        @"tag": @(3)},
-        @{@"title": @"测试点击右侧（小说下一页）",                        @"tag": @(4)},
-        @{@"title": @"测试双击中央（抖音点赞）",                          @"tag": @(6)},
+        @{@"title": @"方案0：AXPIEventSender 点坐标上滑（并设为默认）",     @"tag": @(100)},
+        @{@"title": @"方案1：AXPIEventSender 归一化上滑（并设为默认）",     @"tag": @(101)},
+        @{@"title": @"方案2：AXPIFingerSender 坐标串上滑（并设为默认）",    @"tag": @(102)},
+        @{@"title": @"方案3：AXPIFingerSender Model 上滑（并设为默认）",    @"tag": @(103)},
+        @{@"title": @"测试点击左侧（小说上一页）",                          @"tag": @(3)},
+        @{@"title": @"测试点击右侧（小说下一页）",                          @"tag": @(4)},
+        @{@"title": @"测试双击中央（抖音点赞）",                            @"tag": @(6)},
     ];
 
     self.navigationItem.rightBarButtonItem =

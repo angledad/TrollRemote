@@ -15,9 +15,10 @@ static const unsigned int kAXHandTouchLift = 6;
     CGFloat _screenScale;
 }
 @property (nonatomic, readwrite) BOOL isListening;
-@property (nonatomic, strong, nullable) id axServer;
+@property (nonatomic, strong, nullable) id axpiEventSender;
+@property (nonatomic, strong, nullable) id axpiFingerSender;
 @property (nonatomic, assign) Class axEventRepClass;
-@property (nonatomic, strong, nullable) id axpiSender;
+@property (nonatomic, assign) Class axFingerModelClass;
 @property (nonatomic, strong, nullable) CBCentralManager *centralManager;
 @property (nonatomic, strong) NSMutableArray<CBPeripheral *> *trackedPeripherals;
 @end
@@ -38,7 +39,7 @@ static const unsigned int kAXHandTouchLift = 6;
     if (self) {
         _touchQueue = dispatch_queue_create("com.angledad.trollremote.touch", DISPATCH_QUEUE_SERIAL);
         _trackedPeripherals = [NSMutableArray array];
-        _touchMode = 0; // Default: AXBackBoardServer Points
+        _touchMode = 0;
         CGRect bounds = [UIScreen mainScreen].bounds;
         _screenPoints = bounds.size;
         _screenScale = [UIScreen mainScreen].scale;
@@ -69,56 +70,42 @@ static const unsigned int kAXHandTouchLift = 6;
     [[NSBundle bundleWithPath:@"/System/Library/PrivateFrameworks/AccessibilityUtilities.framework"] load];
     [[NSBundle bundleWithPath:@"/System/Library/PrivateFrameworks/AccessibilityPhysicalInteraction.framework"] load];
 
-    Class srvCls = objc_getClass("AXBackBoardServer");
-    SEL srvSel = NSSelectorFromString(@"server");
-    if (srvCls && [srvCls respondsToSelector:srvSel]) {
-        self.axServer = ((id (*)(id, SEL))objc_msgSend)(srvCls, srvSel);
-    }
     self.axEventRepClass = objc_getClass("AXEventRepresentation");
+    self.axFingerModelClass = objc_getClass("AXPIFingerModel");
 
-    Class senderCls = objc_getClass("AXPIFingerEventSender");
-    if (senderCls) {
-        self.axpiSender = [[senderCls alloc] init];
+    Class evSenderCls = objc_getClass("AXPIEventSender");
+    SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+    if (evSenderCls && [evSenderCls respondsToSelector:sharedSel]) {
+        self.axpiEventSender = ((id (*)(id, SEL))objc_msgSend)(evSenderCls, sharedSel);
+    } else if (evSenderCls) {
+        self.axpiEventSender = [[evSenderCls alloc] init];
+    }
+
+    Class fingerSenderCls = objc_getClass("AXPIFingerEventSender");
+    if (fingerSenderCls) {
+        self.axpiFingerSender = [[fingerSenderCls alloc] init];
     }
 }
 
-- (void)logAXPIDetails {
-    [self emitDiag:[NSString stringWithFormat:@"屏幕尺寸: %.0fx%.0f @%.0fx | AXServer=%d | AXPISender=%d",
-                    _screenPoints.width, _screenPoints.height, _screenScale,
-                    self.axServer != nil, self.axpiSender != nil]];
-
-    if (self.axpiSender) {
-        unsigned int cnt = 0;
-        Method *methods = class_copyMethodList([self.axpiSender class], &cnt);
-        NSMutableArray<NSString *> *found = [NSMutableArray array];
-        for (unsigned int i = 0; i < cnt; i++) {
-            NSString *name = NSStringFromSelector(method_getName(methods[i]));
-            if ([name rangeOfString:@"perform" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                [name rangeOfString:@"send" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-                [found addObject:name];
-            }
-        }
-        if (methods) free(methods);
-        NSUInteger limit = MIN(found.count, (NSUInteger)6);
-        [self emitDiag:[NSString stringWithFormat:@"AXPISender方法(%lu): %@",
-                        (unsigned long)found.count,
-                        limit ? [[found subarrayWithRange:NSMakeRange(0, limit)] componentsJoinedByString:@", "] : @"无"]];
+- (void)logAXPIInfo {
+    uint64_t evSid = 0;
+    SEL sidSel = NSSelectorFromString(@"senderID");
+    if (self.axpiEventSender && [self.axpiEventSender respondsToSelector:sidSel]) {
+        evSid = ((uint64_t (*)(id, SEL))objc_msgSend)(self.axpiEventSender, sidSel);
     }
+    [self emitDiag:[NSString stringWithFormat:@"AXPIEventSender=%d (sid=0x%llX) | FingerSender=%d | FingerModel=%d",
+                    self.axpiEventSender != nil, evSid,
+                    self.axpiFingerSender != nil, self.axFingerModelClass != Nil]];
 
-    // Also inspect AXPIEventSender class if present
-    Class evSenderCls = objc_getClass("AXPIEventSender");
-    if (evSenderCls) {
+    if (self.axFingerModelClass) {
         unsigned int cnt = 0;
-        Method *methods = class_copyMethodList(evSenderCls, &cnt);
+        Method *methods = class_copyMethodList(object_getClass(self.axFingerModelClass), &cnt);
         NSMutableArray<NSString *> *found = [NSMutableArray array];
         for (unsigned int i = 0; i < cnt; i++) {
-            NSString *name = NSStringFromSelector(method_getName(methods[i]));
-            if ([name rangeOfString:@"send" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-                [found addObject:name];
-            }
+            [found addObject:NSStringFromSelector(method_getName(methods[i]))];
         }
         if (methods) free(methods);
-        [self emitDiag:[NSString stringWithFormat:@"AXPIEventSender方法: %@",
+        [self emitDiag:[NSString stringWithFormat:@"AXPIFingerModel类方法: %@",
                         found.count ? [found componentsJoinedByString:@", "] : @"无"]];
     }
 }
@@ -159,7 +146,6 @@ static const unsigned int kAXHandTouchLift = 6;
             }
             p.delegate = self;
             [self.centralManager connectPeripheral:p options:nil];
-            [self emitDiag:[NSString stringWithFormat:@"正在接管蓝牙遥控器: %@", p.name]];
         }
     }
     if (!foundRemote) {
@@ -168,7 +154,6 @@ static const unsigned int kAXHandTouchLift = 6;
 }
 
 - (void)centralManager:(CBCentralManager *)central didConnectPeripheral:(CBPeripheral *)peripheral {
-    [self emitDiag:[NSString stringWithFormat:@"已接管 %@，正在订阅按键通道(2A4D)…", peripheral.name ?: @"Remote"]];
     [peripheral discoverServices:@[[CBUUID UUIDWithString:@"1812"]]];
 }
 
@@ -199,9 +184,7 @@ static const unsigned int kAXHandTouchLift = 6;
     if (!d || d.length == 0) return;
     const uint8_t *bytes = (const uint8_t *)d.bytes;
     uint8_t code = bytes[0];
-    // 0x00 is key-release report
     if (code == 0x00) return;
-    // Emit Chromecast BLE key code with custom page 0xCC
     [self emitKeyPage:0xCC usage:code isDown:YES source:@"Chromecast"];
 }
 
@@ -210,7 +193,7 @@ static const unsigned int kAXHandTouchLift = 6;
 - (BOOL)startListeningWithError:(NSString * _Nullable * _Nullable)errorOut {
     if (self.isListening) return YES;
     self.isListening = YES;
-    [self logAXPIDetails];
+    [self logAXPIInfo];
     [self startBLE];
     return YES;
 }
@@ -224,77 +207,121 @@ static const unsigned int kAXHandTouchLift = 6;
     [self.trackedPeripherals removeAllObjects];
 }
 
-#pragma mark - Touch Injection (AXBackBoardServer + AXPIFingerEventSender)
+#pragma mark - Touch Injection via AXPIEventSender & AXPIFingerEventSender
 
-- (CGPoint)pointForNormalizedX:(double)nx y:(double)ny mode:(NSInteger)mode {
-    if (mode == 1) {
-        // Pixels
-        return CGPointMake(nx * _screenPoints.width * _screenScale,
-                           ny * _screenPoints.height * _screenScale);
-    } else if (mode == 2) {
-        // Normalized 0~1
-        return CGPointMake(nx, ny);
-    }
-    // Mode 0 & 3: Screen Points
-    return CGPointMake(nx * _screenPoints.width, ny * _screenPoints.height);
-}
-
-- (BOOL)postAXTouchPhase:(unsigned int)handType nx:(double)nx ny:(double)ny mode:(NSInteger)mode {
-    if (!self.axServer || !self.axEventRepClass) return NO;
+- (BOOL)sendViaAXPIEventSenderPhase:(unsigned int)handType nx:(double)nx ny:(double)ny normalized:(BOOL)useNorm {
+    if (!self.axpiEventSender || !self.axEventRepClass) return NO;
     SEL factorySel = NSSelectorFromString(@"touchRepresentationWithHandType:location:");
-    SEL postSel = NSSelectorFromString(@"postEvent:systemEvent:");
+    SEL sendSel = NSSelectorFromString(@"sendEventRepresentation:");
     if (![self.axEventRepClass respondsToSelector:factorySel] ||
-        ![self.axServer respondsToSelector:postSel]) {
+        ![self.axpiEventSender respondsToSelector:sendSel]) {
         return NO;
     }
 
-    CGPoint pt = [self pointForNormalizedX:nx y:ny mode:mode];
-    id rep = ((id (*)(id, SEL, unsigned int, CGPoint))objc_msgSend)(
-        self.axEventRepClass, factorySel, handType, pt);
-    if (!rep) return NO;
+    @try {
+        CGPoint pt = useNorm
+            ? CGPointMake(nx, ny)
+            : CGPointMake(nx * _screenPoints.width, ny * _screenPoints.height);
+        id rep = ((id (*)(id, SEL, unsigned int, CGPoint))objc_msgSend)(
+            self.axEventRepClass, factorySel, handType, pt);
+        if (!rep) return NO;
 
-    // Ensure generated event flags and path identity if setters exist
-    SEL genSel = NSSelectorFromString(@"setIsGeneratedEvent:");
-    if ([rep respondsToSelector:genSel]) {
-        ((void (*)(id, SEL, BOOL))objc_msgSend)(rep, genSel, YES);
-    }
-    SEL hidTimeSel = NSSelectorFromString(@"setUseOriginalHIDTime:");
-    if ([rep respondsToSelector:hidTimeSel]) {
-        ((void (*)(id, SEL, BOOL))objc_msgSend)(rep, hidTimeSel, YES);
-    }
+        SEL genSel = NSSelectorFromString(@"setIsGeneratedEvent:");
+        if ([rep respondsToSelector:genSel]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(rep, genSel, YES);
+        }
+        SEL hidTimeSel = NSSelectorFromString(@"setUseOriginalHIDTime:");
+        if ([rep respondsToSelector:hidTimeSel]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(rep, hidTimeSel, YES);
+        }
 
-    ((void (*)(id, SEL, id, BOOL))objc_msgSend)(self.axServer, postSel, rep, YES);
-    return YES;
+        ((void (*)(id, SEL, id))objc_msgSend)(self.axpiEventSender, sendSel, rep);
+        return YES;
+    } @catch (NSException *ex) {
+        [self emitDiag:[NSString stringWithFormat:@"AXPIEventSender 异常: %@", ex.reason]];
+        return NO;
+    }
 }
 
-- (BOOL)postAXPIFingerPhase:(int)phase nx:(double)nx ny:(double)ny {
-    if (!self.axpiSender) return NO;
+- (BOOL)sendViaFingerSenderStringDictPhase:(int)phase nx:(double)nx ny:(double)ny {
+    if (!self.axpiFingerSender) return NO;
+    @try {
+        CGPoint pt = CGPointMake(nx * _screenPoints.width, ny * _screenPoints.height);
+        NSDictionary *dict = @{@(1): NSStringFromCGPoint(pt)};
+        SEL sel = nil;
+        if (phase == 0) sel = NSSelectorFromString(@"performDownWithTouchesByFingerIdentifier:");
+        else if (phase == 1) sel = NSSelectorFromString(@"performMoveWithTouchesByFingerIdentifier:");
+        else sel = NSSelectorFromString(@"performUpWithTouchesByFingerIdentifier:");
+
+        if ([self.axpiFingerSender respondsToSelector:sel]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(self.axpiFingerSender, sel, dict);
+            return YES;
+        }
+        return NO;
+    } @catch (NSException *ex) {
+        [self emitDiag:[NSString stringWithFormat:@"FingerSender(StringDict) 异常: %@", ex.reason]];
+        return NO;
+    }
+}
+
+- (id)makeFingerModelAtNormalizedX:(double)nx y:(double)ny pressed:(BOOL)pressed {
+    if (!self.axFingerModelClass) return nil;
     CGPoint pt = CGPointMake(nx * _screenPoints.width, ny * _screenPoints.height);
-    NSDictionary *dict = @{@(1): [NSValue valueWithCGPoint:pt]};
-    NSArray *arr = @[@{@"point": [NSValue valueWithCGPoint:pt], @"force": @(phase == 2 ? 0.0 : 1.0)}];
-
-    SEL selDict = nil;
-    SEL selArr  = nil;
-    if (phase == 0) {
-        selDict = NSSelectorFromString(@"performDownWithTouchesByFingerIdentifier:");
-        selArr  = NSSelectorFromString(@"performDownWithTouches:");
-    } else if (phase == 1) {
-        selDict = NSSelectorFromString(@"performMoveWithTouchesByFingerIdentifier:");
-        selArr  = NSSelectorFromString(@"performMoveWithTouches:");
+    id model = nil;
+    SEL locSel = NSSelectorFromString(@"fingerModelForLocation:");
+    if ([self.axFingerModelClass respondsToSelector:locSel]) {
+        model = ((id (*)(id, SEL, CGPoint))objc_msgSend)(self.axFingerModelClass, locSel, pt);
     } else {
-        selDict = NSSelectorFromString(@"performUpWithTouchesByFingerIdentifier:");
-        selArr  = NSSelectorFromString(@"performUpWithTouches:");
+        model = [[self.axFingerModelClass alloc] init];
+        SEL setLoc = NSSelectorFromString(@"setLocation:");
+        if (model && [model respondsToSelector:setLoc]) {
+            ((void (*)(id, SEL, CGPoint))objc_msgSend)(model, setLoc, pt);
+        }
     }
+    if (model) {
+        SEL setPressed = NSSelectorFromString(@"setPressed:");
+        if ([model respondsToSelector:setPressed]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(model, setPressed, pressed);
+        }
+        SEL setForce = NSSelectorFromString(@"setForce:");
+        if ([model respondsToSelector:setForce]) {
+            ((void (*)(id, SEL, CGFloat))objc_msgSend)(model, setForce, pressed ? 1.0 : 0.0);
+        }
+    }
+    return model;
+}
 
-    if ([self.axpiSender respondsToSelector:selDict]) {
-        ((void (*)(id, SEL, id))objc_msgSend)(self.axpiSender, selDict, dict);
-        return YES;
+- (BOOL)sendViaFingerSenderModelPhase:(int)phase nx:(double)nx ny:(double)ny {
+    if (!self.axpiFingerSender || !self.axFingerModelClass) return NO;
+    @try {
+        id model = [self makeFingerModelAtNormalizedX:nx y:ny pressed:(phase != 2)];
+        if (!model) return NO;
+        NSArray *arr = @[model];
+        SEL sel = nil;
+        if (phase == 0) sel = NSSelectorFromString(@"performDownWithTouches:");
+        else if (phase == 1) sel = NSSelectorFromString(@"performMoveWithTouches:");
+        else sel = NSSelectorFromString(@"performUpWithTouches:");
+
+        if ([self.axpiFingerSender respondsToSelector:sel]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(self.axpiFingerSender, sel, arr);
+            return YES;
+        }
+        return NO;
+    } @catch (NSException *ex) {
+        [self emitDiag:[NSString stringWithFormat:@"FingerSender(Model) 异常: %@", ex.reason]];
+        return NO;
     }
-    if ([self.axpiSender respondsToSelector:selArr]) {
-        ((void (*)(id, SEL, id))objc_msgSend)(self.axpiSender, selArr, arr);
-        return YES;
+}
+
+- (BOOL)sendPhase:(int)phase nx:(double)nx ny:(double)ny mode:(NSInteger)mode {
+    unsigned int axType = (phase == 0) ? kAXHandTouchDown : ((phase == 1) ? kAXHandTouchMove : kAXHandTouchLift);
+    switch (mode) {
+        case 0: return [self sendViaAXPIEventSenderPhase:axType nx:nx ny:ny normalized:NO];
+        case 1: return [self sendViaAXPIEventSenderPhase:axType nx:nx ny:ny normalized:YES];
+        case 2: return [self sendViaFingerSenderStringDictPhase:phase nx:nx ny:ny];
+        case 3: return [self sendViaFingerSenderModelPhase:phase nx:nx ny:ny];
+        default: return NO;
     }
-    return NO;
 }
 
 - (void)performSwipeWithMode:(NSInteger)mode
@@ -306,40 +333,18 @@ static const unsigned int kAXHandTouchLift = 6;
         useconds_t stepDelay = (useconds_t)((durationSec / steps) * 1000000.0);
         if (stepDelay < 5000) stepDelay = 5000;
 
-        if (mode == 3) {
-            BOOL ok = [self postAXPIFingerPhase:0 nx:startX ny:startY];
-            if (!ok) {
-                [self emitDiag:@"AXPISender 方法名不匹配，请看上方方法列表"];
-                return;
-            }
+        if (![self sendPhase:0 nx:startX ny:startY mode:mode]) return;
+        usleep(stepDelay);
+        for (int i = 1; i <= steps; i++) {
+            double t = (double)i / (double)steps;
+            double eased = 1.0 - (1.0 - t) * (1.0 - t);
+            [self sendPhase:1
+                         nx:(startX + (endX - startX) * eased)
+                         ny:(startY + (endY - startY) * eased)
+                       mode:mode];
             usleep(stepDelay);
-            for (int i = 1; i <= steps; i++) {
-                double t = (double)i / (double)steps;
-                double eased = 1.0 - (1.0 - t) * (1.0 - t);
-                [self postAXPIFingerPhase:1
-                                       nx:(startX + (endX - startX) * eased)
-                                       ny:(startY + (endY - startY) * eased)];
-                usleep(stepDelay);
-            }
-            [self postAXPIFingerPhase:2 nx:endX ny:endY];
-        } else {
-            BOOL ok = [self postAXTouchPhase:kAXHandTouchDown nx:startX ny:startY mode:mode];
-            if (!ok) {
-                [self emitDiag:@"AXBackBoardServer 构造事件返回 nil"];
-                return;
-            }
-            usleep(stepDelay);
-            for (int i = 1; i <= steps; i++) {
-                double t = (double)i / (double)steps;
-                double eased = 1.0 - (1.0 - t) * (1.0 - t);
-                [self postAXTouchPhase:kAXHandTouchMove
-                                    nx:(startX + (endX - startX) * eased)
-                                    ny:(startY + (endY - startY) * eased)
-                                  mode:mode];
-                usleep(stepDelay);
-            }
-            [self postAXTouchPhase:kAXHandTouchLift nx:endX ny:endY mode:mode];
         }
+        [self sendPhase:2 nx:endX ny:endY mode:mode];
     });
 }
 
@@ -350,15 +355,9 @@ static const unsigned int kAXHandTouchLift = 6;
 - (void)tapAtNormalizedX:(double)nx y:(double)ny {
     NSInteger mode = self.touchMode;
     dispatch_async(_touchQueue, ^{
-        if (mode == 3) {
-            [self postAXPIFingerPhase:0 nx:nx ny:ny];
-            usleep(40000);
-            [self postAXPIFingerPhase:2 nx:nx ny:ny];
-        } else {
-            [self postAXTouchPhase:kAXHandTouchDown nx:nx ny:ny mode:mode];
-            usleep(40000);
-            [self postAXTouchPhase:kAXHandTouchLift nx:nx ny:ny mode:mode];
-        }
+        if (![self sendPhase:0 nx:nx ny:ny mode:mode]) return;
+        usleep(40000);
+        [self sendPhase:2 nx:nx ny:ny mode:mode];
     });
 }
 
@@ -366,15 +365,9 @@ static const unsigned int kAXHandTouchLift = 6;
     NSInteger mode = self.touchMode;
     dispatch_async(_touchQueue, ^{
         for (int i = 0; i < 2; i++) {
-            if (mode == 3) {
-                [self postAXPIFingerPhase:0 nx:nx ny:ny];
-                usleep(35000);
-                [self postAXPIFingerPhase:2 nx:nx ny:ny];
-            } else {
-                [self postAXTouchPhase:kAXHandTouchDown nx:nx ny:ny mode:mode];
-                usleep(35000);
-                [self postAXTouchPhase:kAXHandTouchLift nx:nx ny:ny mode:mode];
-            }
+            if (![self sendPhase:0 nx:nx ny:ny mode:mode]) return;
+            usleep(35000);
+            [self sendPhase:2 nx:nx ny:ny mode:mode];
             if (i == 0) usleep(75000);
         }
     });
