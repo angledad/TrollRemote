@@ -30,6 +30,14 @@
     <true/>
     <key>com.apple.springboard.launchapplications</key>
     <true/>
+    <key>com.apple.accessibility.AccessibilityUIServer</key>
+    <true/>
+    <key>com.apple.private.accessibility.backboard</key>
+    <true/>
+    <key>com.apple.private.accessibility.events</key>
+    <true/>
+    <key>com.apple.bluetooth.system</key>
+    <true/>
     <key>com.apple.developer.hid.virtual.device</key>
     <true/>
     <key>get-task-allow</key>

@@ -1,17 +1,17 @@
 #import "HIDBridge.h"
+#import <UIKit/UIKit.h>
+#import <GameController/GameController.h>
+#import <CoreBluetooth/CoreBluetooth.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
 #import <dlfcn.h>
 #import <unistd.h>
 #import <mach/mach_time.h>
 
-// IOKit private HID types & constants (ARM64 iOS)
 typedef double IOHIDFloat;
 typedef void *IOHIDEventSystemClientRef;
 typedef void *IOHIDEventRef;
 typedef void *IOHIDServiceClientRef;
-typedef void *IOHIDManagerRef;
-typedef void *IOHIDDeviceRef;
-typedef void *IOHIDValueRef;
-typedef void *IOHIDElementRef;
 
 typedef void (*IOHIDEventSystemClientEventCallback)(void *target,
                                                     void *refcon,
@@ -22,8 +22,6 @@ typedef IOHIDEventSystemClientRef (*fn_IOHIDEventSystemClientCreate)(CFAllocator
 typedef IOHIDEventSystemClientRef (*fn_IOHIDEventSystemClientCreateWithType)(CFAllocatorRef allocator,
                                                                              int type,
                                                                              CFDictionaryRef attributes);
-typedef void (*fn_IOHIDEventSystemClientSetMatching)(IOHIDEventSystemClientRef client,
-                                                     CFDictionaryRef match);
 typedef void (*fn_IOHIDEventSystemClientSetMatchingMultiple)(IOHIDEventSystemClientRef client,
                                                              CFArrayRef matches);
 typedef void (*fn_IOHIDEventSystemClientScheduleWithRunLoop)(IOHIDEventSystemClientRef client,
@@ -83,57 +81,37 @@ typedef IOHIDEventRef (*fn_IOHIDEventCreateDigitizerFingerEvent)(CFAllocatorRef 
                                                                  Boolean touch,
                                                                  uint32_t options);
 
-// IOHIDManager dynamic functions (for direct BLE HID raw capture)
-typedef void (*IOHIDValueCallback)(void *context, int result, void *sender, IOHIDValueRef value);
-typedef IOHIDManagerRef (*fn_IOHIDManagerCreate)(CFAllocatorRef allocator, uint32_t options);
-typedef void (*fn_IOHIDManagerSetDeviceMatching)(IOHIDManagerRef manager, CFDictionaryRef matching);
-typedef void (*fn_IOHIDManagerRegisterInputValueCallback)(IOHIDManagerRef manager, IOHIDValueCallback callback, void *context);
-typedef void (*fn_IOHIDManagerScheduleWithRunLoop)(IOHIDManagerRef manager, CFRunLoopRef runLoop, CFStringRef runLoopMode);
-typedef void (*fn_IOHIDManagerUnscheduleFromRunLoop)(IOHIDManagerRef manager, CFRunLoopRef runLoop, CFStringRef runLoopMode);
-typedef int (*fn_IOHIDManagerOpen)(IOHIDManagerRef manager, uint32_t options);
-typedef int (*fn_IOHIDManagerClose)(IOHIDManagerRef manager, uint32_t options);
-typedef CFSetRef (*fn_IOHIDManagerCopyDevices)(IOHIDManagerRef manager);
-typedef CFTypeRef (*fn_IOHIDDeviceGetProperty)(IOHIDDeviceRef device, CFStringRef key);
-typedef IOHIDElementRef (*fn_IOHIDValueGetElement)(IOHIDValueRef value);
-typedef CFIndex (*fn_IOHIDValueGetIntegerValue)(IOHIDValueRef value);
-typedef uint32_t (*fn_IOHIDElementGetUsagePage)(IOHIDElementRef element);
-typedef uint32_t (*fn_IOHIDElementGetUsage)(IOHIDElementRef element);
-
 static const int kClientTypeAdmin   = 0;
 static const int kClientTypeMonitor = 2;
 
-static const uint32_t kHIDEventTypeVendorDefined = 1;
-static const uint32_t kHIDEventTypeButton        = 2;
-static const uint32_t kHIDEventTypeKeyboard      = 3;
-static const uint32_t kHIDEventTypeDigitizer     = 11;
+static const uint32_t kHIDEventTypeKeyboard  = 3;
+static const uint32_t kHIDEventTypeDigitizer = 11;
 
 static const uint32_t kHIDFieldKeyboardUsagePage = (3u << 16) | 0u;
 static const uint32_t kHIDFieldKeyboardUsage     = (3u << 16) | 1u;
 static const uint32_t kHIDFieldKeyboardDown      = (3u << 16) | 2u;
 
-static const uint32_t kHIDFieldIsBuiltIn         = (0u << 16) | 4u;
+static const uint32_t kHIDFieldIsBuiltIn = (0u << 16) | 4u;
 static const uint32_t kHIDDigitizerTransducerHand = 3;
 static const uint32_t kHIDFieldDigitizerMajorRadius        = (11u << 16) | 20u;
 static const uint32_t kHIDFieldDigitizerMinorRadius        = (11u << 16) | 21u;
 static const uint32_t kHIDFieldDigitizerIsDisplayIntegrated = (11u << 16) | 25u;
 
-static const uint32_t kHIDDigitizerEventRange    = 1u << 0;
-static const uint32_t kHIDDigitizerEventTouch    = 1u << 1;
-static const uint32_t kHIDDigitizerEventPosition = 1u << 2;
+static const uint32_t kHIDDigitizerEventRange     = 1u << 0;
+static const uint32_t kHIDDigitizerEventTouch     = 1u << 1;
+static const uint32_t kHIDDigitizerEventPosition  = 1u << 2;
 static const uint32_t kHIDDigitizerEventAttribute = 1u << 6;
 
 static const uint64_t kFallbackTouchSenderID = 0x8000000817319372ULL;
 
-@interface HIDBridge () {
+@interface HIDBridge () <CBCentralManagerDelegate, CBPeripheralDelegate> {
     void *_iokitHandle;
     IOHIDEventSystemClientRef _listenClient;
     IOHIDEventSystemClientRef _dispatchClient;
-    IOHIDManagerRef _hidManager;
     dispatch_queue_t _touchQueue;
 
     fn_IOHIDEventSystemClientCreate _createClient;
     fn_IOHIDEventSystemClientCreateWithType _createClientWithType;
-    fn_IOHIDEventSystemClientSetMatching _setMatching;
     fn_IOHIDEventSystemClientSetMatchingMultiple _setMatchingMultiple;
     fn_IOHIDEventSystemClientScheduleWithRunLoop _schedule;
     fn_IOHIDEventSystemClientUnscheduleWithRunLoop _unschedule;
@@ -152,26 +130,15 @@ static const uint64_t kFallbackTouchSenderID = 0x8000000817319372ULL;
     fn_IOHIDEventAppendEvent _appendEvent;
     fn_IOHIDEventCreateDigitizerEvent _createDigitizer;
     fn_IOHIDEventCreateDigitizerFingerEvent _createFinger;
-
-    fn_IOHIDManagerCreate _mgrCreate;
-    fn_IOHIDManagerSetDeviceMatching _mgrSetMatching;
-    fn_IOHIDManagerRegisterInputValueCallback _mgrRegValCb;
-    fn_IOHIDManagerScheduleWithRunLoop _mgrSchedule;
-    fn_IOHIDManagerUnscheduleFromRunLoop _mgrUnschedule;
-    fn_IOHIDManagerOpen _mgrOpen;
-    fn_IOHIDManagerClose _mgrClose;
-    fn_IOHIDManagerCopyDevices _mgrCopyDevices;
-    fn_IOHIDDeviceGetProperty _devGetProp;
-    fn_IOHIDValueGetElement _valGetElem;
-    fn_IOHIDValueGetIntegerValue _valGetInt;
-    fn_IOHIDElementGetUsagePage _elemGetUsagePage;
-    fn_IOHIDElementGetUsage _elemGetUsage;
 }
 @property (nonatomic, readwrite) BOOL isListening;
 @property (nonatomic, readwrite) BOOL isIOKitReady;
 @property (nonatomic, readwrite) uint64_t detectedTouchSenderID;
+@property (nonatomic, strong, nullable) id axServer;
+@property (nonatomic, assign) Class axEventRepClass;
+@property (nonatomic, strong, nullable) CBCentralManager *centralManager;
+@property (nonatomic, strong) NSMutableArray<CBPeripheral *> *trackedPeripherals;
 - (void)handleRawEvent:(IOHIDEventRef)event;
-- (void)handleManagerValue:(IOHIDValueRef)value;
 @end
 
 static void sHIDEventCallback(void *target,
@@ -181,12 +148,6 @@ static void sHIDEventCallback(void *target,
     if (!target || !event) return;
     HIDBridge *bridge = (__bridge HIDBridge *)target;
     [bridge handleRawEvent:event];
-}
-
-static void sHIDManagerValueCallback(void *context, int result, void *sender, IOHIDValueRef value) {
-    if (!context || !value) return;
-    HIDBridge *bridge = (__bridge HIDBridge *)context;
-    [bridge handleManagerValue:value];
 }
 
 @implementation HIDBridge
@@ -204,7 +165,9 @@ static void sHIDManagerValueCallback(void *context, int result, void *sender, IO
     self = [super init];
     if (self) {
         _touchQueue = dispatch_queue_create("com.angledad.trollremote.touch", DISPATCH_QUEUE_SERIAL);
+        _trackedPeripherals = [NSMutableArray array];
         [self loadIOKitSymbols];
+        [self loadAccessibilityTouchBridge];
     }
     return self;
 }
@@ -218,6 +181,15 @@ static void sHIDManagerValueCallback(void *context, int result, void *sender, IO
     }
 }
 
+- (void)emitKeyPage:(uint32_t)page usage:(uint32_t)usage isDown:(BOOL)down source:(NSString *)src {
+    HIDKeyCallback cb = self.onKeyEvent;
+    if (cb) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            cb(page, usage, down, src);
+        });
+    }
+}
+
 - (void)loadIOKitSymbols {
     _iokitHandle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
     if (!_iokitHandle) {
@@ -227,7 +199,6 @@ static void sHIDManagerValueCallback(void *context, int result, void *sender, IO
 
     _createClient         = dlsym(_iokitHandle, "IOHIDEventSystemClientCreate");
     _createClientWithType = dlsym(_iokitHandle, "IOHIDEventSystemClientCreateWithType");
-    _setMatching          = dlsym(_iokitHandle, "IOHIDEventSystemClientSetMatching");
     _setMatchingMultiple  = dlsym(_iokitHandle, "IOHIDEventSystemClientSetMatchingMultiple");
     _schedule             = dlsym(_iokitHandle, "IOHIDEventSystemClientScheduleWithRunLoop");
     _unschedule           = dlsym(_iokitHandle, "IOHIDEventSystemClientUnscheduleWithRunLoop");
@@ -247,20 +218,6 @@ static void sHIDManagerValueCallback(void *context, int result, void *sender, IO
     _createDigitizer      = dlsym(_iokitHandle, "IOHIDEventCreateDigitizerEvent");
     _createFinger         = dlsym(_iokitHandle, "IOHIDEventCreateDigitizerFingerEvent");
 
-    _mgrCreate            = dlsym(_iokitHandle, "IOHIDManagerCreate");
-    _mgrSetMatching       = dlsym(_iokitHandle, "IOHIDManagerSetDeviceMatching");
-    _mgrRegValCb          = dlsym(_iokitHandle, "IOHIDManagerRegisterInputValueCallback");
-    _mgrSchedule          = dlsym(_iokitHandle, "IOHIDManagerScheduleWithRunLoop");
-    _mgrUnschedule        = dlsym(_iokitHandle, "IOHIDManagerUnscheduleFromRunLoop");
-    _mgrOpen              = dlsym(_iokitHandle, "IOHIDManagerOpen");
-    _mgrClose             = dlsym(_iokitHandle, "IOHIDManagerClose");
-    _mgrCopyDevices       = dlsym(_iokitHandle, "IOHIDManagerCopyDevices");
-    _devGetProp           = dlsym(_iokitHandle, "IOHIDDeviceGetProperty");
-    _valGetElem           = dlsym(_iokitHandle, "IOHIDValueGetElement");
-    _valGetInt            = dlsym(_iokitHandle, "IOHIDValueGetIntegerValue");
-    _elemGetUsagePage     = dlsym(_iokitHandle, "IOHIDElementGetUsagePage");
-    _elemGetUsage         = dlsym(_iokitHandle, "IOHIDElementGetUsage");
-
     _isIOKitReady = (_createClient && _schedule && _unschedule && _registerCb &&
                      _dispatchEvent && _getType && _getInt && _setInt &&
                      _setSenderID && _appendEvent && _createDigitizer && _createFinger);
@@ -275,123 +232,269 @@ static void sHIDManagerValueCallback(void *context, int result, void *sender, IO
     }
 }
 
-- (void)inspectConnectedHIDServices {
-    if (_listenClient && _copyServices && _copyServiceProp) {
-        CFArrayRef services = _copyServices(_listenClient);
-        if (services) {
-            CFIndex count = CFArrayGetCount(services);
-            NSMutableArray<NSString *> *btList = [NSMutableArray array];
-            for (CFIndex i = 0; i < count; i++) {
-                IOHIDServiceClientRef svc = (IOHIDServiceClientRef)CFArrayGetValueAtIndex(services, i);
-                CFTypeRef prod   = _copyServiceProp(svc, CFSTR("Product"));
-                CFTypeRef trans  = _copyServiceProp(svc, CFSTR("Transport"));
-                CFTypeRef vid    = _copyServiceProp(svc, CFSTR("VendorID"));
-                CFTypeRef pid    = _copyServiceProp(svc, CFSTR("ProductID"));
-                CFTypeRef page   = _copyServiceProp(svc, CFSTR("PrimaryUsagePage"));
-                CFTypeRef usage  = _copyServiceProp(svc, CFSTR("PrimaryUsage"));
+- (void)loadAccessibilityTouchBridge {
+    NSBundle *axBundle = [NSBundle bundleWithPath:@"/System/Library/PrivateFrameworks/AccessibilityUtilities.framework"];
+    [axBundle load];
+    NSBundle *axpiBundle = [NSBundle bundleWithPath:@"/System/Library/PrivateFrameworks/AccessibilityPhysicalInteraction.framework"];
+    [axpiBundle load];
 
-                NSString *name = prod ? [NSString stringWithFormat:@"%@", (__bridge id)prod] : @"<无名>";
-                NSString *transStr = trans ? [NSString stringWithFormat:@"%@", (__bridge id)trans] : @"";
-                id vidObj = vid ? (__bridge id)vid : nil;
-                id pidObj = pid ? (__bridge id)pid : nil;
-                id pageObj = page ? (__bridge id)page : nil;
-                id usageObj = usage ? (__bridge id)usage : nil;
+    Class srvCls = objc_getClass("AXBackBoardServer");
+    Class repCls = objc_getClass("AXEventRepresentation");
+    SEL srvSel = NSSelectorFromString(@"server");
+    if (srvCls && [srvCls respondsToSelector:srvSel]) {
+        self.axServer = ((id (*)(id, SEL))objc_msgSend)(srvCls, srvSel);
+    }
+    self.axEventRepClass = repCls;
+}
 
-                int vidInt = [vidObj isKindOfClass:[NSNumber class]] ? [((NSNumber *)vidObj) intValue] : 0;
-                BOOL isBT = ([transStr rangeOfString:@"Blue" options:NSCaseInsensitiveSearch].location != NSNotFound);
-                BOOL isNonApple = (vidInt != 0 && vidInt != 0x05AC);
-                BOOL isKbdPage = ([pageObj isKindOfClass:[NSNumber class]] &&
-                                  ([((NSNumber *)pageObj) intValue] == 0x07 || [((NSNumber *)pageObj) intValue] == 0x0C));
-
-                if (isBT || isNonApple || isKbdPage) {
-                    [btList addObject:[NSString stringWithFormat:@"%@ [%@ V:%@ P:%@ Pg:%@ U:%@]",
-                                       name, transStr, vidObj ?: @"-", pidObj ?: @"-", pageObj ?: @"-", usageObj ?: @"-"]];
-                }
-                if (prod) CFRelease(prod);
-                if (trans) CFRelease(trans);
-                if (vid) CFRelease(vid);
-                if (pid) CFRelease(pid);
-                if (page) CFRelease(page);
-                if (usage) CFRelease(usage);
+- (void)logAXMethods {
+    if (self.axServer) {
+        unsigned int cnt = 0;
+        Method *methods = class_copyMethodList([self.axServer class], &cnt);
+        NSMutableArray<NSString *> *found = [NSMutableArray array];
+        for (unsigned int i = 0; i < cnt; i++) {
+            NSString *name = NSStringFromSelector(method_getName(methods[i]));
+            if ([name rangeOfString:@"postEvent" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+                [found addObject:name];
             }
-            CFRelease(services);
-            [self emitDiag:[NSString stringWithFormat:@"IOHIDService 共 %ld 个，蓝牙/键盘类 %lu 个",
-                            (long)count, (unsigned long)btList.count]];
-            NSUInteger limit = MIN(btList.count, (NSUInteger)8);
-            for (NSUInteger j = 0; j < limit; j++) {
-                [self emitDiag:[NSString stringWithFormat:@"  · %@", btList[j]]];
+        }
+        if (methods) free(methods);
+        [self emitDiag:[NSString stringWithFormat:@"AXBackBoardServer postEvent方法: %@",
+                        found.count ? [found componentsJoinedByString:@", "] : @"无"]];
+    } else {
+        [self emitDiag:@"AXBackBoardServer 获取失败"];
+    }
+    if (self.axEventRepClass) {
+        unsigned int cnt = 0;
+        Method *methods = class_copyMethodList(object_getClass(self.axEventRepClass), &cnt);
+        NSMutableArray<NSString *> *found = [NSMutableArray array];
+        for (unsigned int i = 0; i < cnt; i++) {
+            NSString *name = NSStringFromSelector(method_getName(methods[i]));
+            if ([name rangeOfString:@"HIDEvent" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [name rangeOfString:@"touchRepresentation" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+                [found addObject:name];
             }
-        } else {
-            [self emitDiag:@"IOHIDServiceCopyServices 返回空"];
+        }
+        if (methods) free(methods);
+        NSUInteger limit = MIN(found.count, (NSUInteger)5);
+        [self emitDiag:[NSString stringWithFormat:@"AXEventRep工厂方法(%lu): %@",
+                        (unsigned long)found.count,
+                        limit ? [[found subarrayWithRange:NSMakeRange(0, limit)] componentsJoinedByString:@", "] : @"无"]];
+    }
+}
+
+#pragma mark - Diagnostics (Unfiltered IOHID Services + GameController + CoreBluetooth)
+
+- (void)dumpAllUnfilteredNonSensorServices {
+    if (!_createClient || !_copyServices || !_copyServiceProp) return;
+    IOHIDEventSystemClientRef scanClient = _createClientWithType
+        ? _createClientWithType(kCFAllocatorDefault, kClientTypeAdmin, NULL)
+        : _createClient(kCFAllocatorDefault);
+    if (!scanClient) return;
+
+    CFArrayRef services = _copyServices(scanClient);
+    if (services) {
+        CFIndex total = CFArrayGetCount(services);
+        NSMutableArray<NSString *> *interesting = [NSMutableArray array];
+        for (CFIndex i = 0; i < total; i++) {
+            IOHIDServiceClientRef svc = (IOHIDServiceClientRef)CFArrayGetValueAtIndex(services, i);
+            CFTypeRef prod  = _copyServiceProp(svc, CFSTR("Product"));
+            CFTypeRef trans = _copyServiceProp(svc, CFSTR("Transport"));
+            CFTypeRef vid   = _copyServiceProp(svc, CFSTR("VendorID"));
+            CFTypeRef page  = _copyServiceProp(svc, CFSTR("PrimaryUsagePage"));
+
+            NSString *name = prod ? [NSString stringWithFormat:@"%@", (__bridge id)prod] : @"";
+            NSString *transStr = trans ? [NSString stringWithFormat:@"%@", (__bridge id)trans] : @"";
+            int pageInt = (page && [(__bridge id)page isKindOfClass:[NSNumber class]]) ? [(__bridge NSNumber *)page intValue] : -1;
+            int vidInt  = (vid  && [(__bridge id)vid  isKindOfClass:[NSNumber class]]) ? [(__bridge NSNumber *)vid  intValue] : -1;
+
+            // Skip Apple internal SPU motion/ambient sensors (page 0xFF00 / 0x0020 with Apple VID)
+            BOOL isSensor = ([name rangeOfString:@"SPU" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                             [name rangeOfString:@"Accel" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                             [name rangeOfString:@"Gyro" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                             [name rangeOfString:@"Compass" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                             [name rangeOfString:@"ALS" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                             [name rangeOfString:@"Press" options:NSCaseInsensitiveSearch].location != NSNotFound);
+            if (!isSensor && (vidInt != 0x05AC || pageInt == 0x07 || pageInt == 0x0C || pageInt == 0x01 ||
+                              [transStr rangeOfString:@"Blue" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
+                [interesting addObject:[NSString stringWithFormat:@"%@ [%@ V:%d Pg:%d]",
+                                        name.length ? name : @"<无名>", transStr, vidInt, pageInt]];
+            }
+            if (prod) CFRelease(prod);
+            if (trans) CFRelease(trans);
+            if (vid) CFRelease(vid);
+            if (page) CFRelease(page);
+        }
+        CFRelease(services);
+        [self emitDiag:[NSString stringWithFormat:@"全量扫描 %ld 个服务，非传感器 %lu 个",
+                        (long)total, (unsigned long)interesting.count]];
+        NSUInteger limit = MIN(interesting.count, (NSUInteger)8);
+        for (NSUInteger j = 0; j < limit; j++) {
+            [self emitDiag:[NSString stringWithFormat:@"  · %@", interesting[j]]];
+        }
+    }
+    CFRelease(scanClient);
+}
+
+- (void)setupGameControllers {
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(gcDidConnect:)
+                                                 name:GCControllerDidConnectNotification
+                                               object:nil];
+    NSArray<GCController *> *list = [GCController controllers];
+    [self emitDiag:[NSString stringWithFormat:@"GCController 当前识别=%lu 个", (unsigned long)list.count]];
+    for (GCController *ctrl in list) {
+        [self bindGameController:ctrl];
+    }
+}
+
+- (void)gcDidConnect:(NSNotification *)note {
+    GCController *ctrl = note.object;
+    if ([ctrl isKindOfClass:[GCController class]]) {
+        [self bindGameController:ctrl];
+    }
+}
+
+- (void)bindGameController:(GCController *)ctrl {
+    [self emitDiag:[NSString stringWithFormat:@"GCController 已绑定: %@ (micro=%d ext=%d)",
+                    ctrl.vendorName ?: @"Unknown", ctrl.microGamepad != nil, ctrl.extendedGamepad != nil]];
+    __weak typeof(self) weakSelf = self;
+    if (ctrl.microGamepad) {
+        ctrl.microGamepad.dpad.up.pressedChangedHandler = ^(GCControllerButtonInput *b, float v, BOOL pressed) {
+            if (pressed) [weakSelf emitKeyPage:0x07 usage:0x52 isDown:YES source:@"GC"];
+        };
+        ctrl.microGamepad.dpad.down.pressedChangedHandler = ^(GCControllerButtonInput *b, float v, BOOL pressed) {
+            if (pressed) [weakSelf emitKeyPage:0x07 usage:0x51 isDown:YES source:@"GC"];
+        };
+        ctrl.microGamepad.dpad.left.pressedChangedHandler = ^(GCControllerButtonInput *b, float v, BOOL pressed) {
+            if (pressed) [weakSelf emitKeyPage:0x07 usage:0x50 isDown:YES source:@"GC"];
+        };
+        ctrl.microGamepad.dpad.right.pressedChangedHandler = ^(GCControllerButtonInput *b, float v, BOOL pressed) {
+            if (pressed) [weakSelf emitKeyPage:0x07 usage:0x4F isDown:YES source:@"GC"];
+        };
+        ctrl.microGamepad.buttonA.pressedChangedHandler = ^(GCControllerButtonInput *b, float v, BOOL pressed) {
+            if (pressed) [weakSelf emitKeyPage:0x07 usage:0x28 isDown:YES source:@"GC"];
+        };
+        ctrl.microGamepad.buttonX.pressedChangedHandler = ^(GCControllerButtonInput *b, float v, BOOL pressed) {
+            if (pressed) [weakSelf emitKeyPage:0x07 usage:0x29 isDown:YES source:@"GC"];
+        };
+        ctrl.microGamepad.buttonMenu.pressedChangedHandler = ^(GCControllerButtonInput *b, float v, BOOL pressed) {
+            if (pressed) [weakSelf emitKeyPage:0x07 usage:0x29 isDown:YES source:@"GC"];
+        };
+    }
+}
+
+#pragma mark - CoreBluetooth Direct Probe
+
+- (void)startBLEProbe {
+    if (!self.centralManager) {
+        self.centralManager = [[CBCentralManager alloc] initWithDelegate:self queue:dispatch_get_main_queue()];
+    } else if (self.centralManager.state == CBManagerStatePoweredOn) {
+        [self probeConnectedBLEDevices];
+    }
+}
+
+- (void)centralManagerDidUpdateState:(CBCentralManager *)central {
+    if (central.state == CBManagerStatePoweredOn) {
+        [self probeConnectedBLEDevices];
+    } else {
+        [self emitDiag:[NSString stringWithFormat:@"CoreBluetooth 状态=%ld", (long)central.state]];
+    }
+}
+
+- (void)probeConnectedBLEDevices {
+    NSArray<CBUUID *> *uuids = @[
+        [CBUUID UUIDWithString:@"180F"], // Battery
+        [CBUUID UUIDWithString:@"180A"], // Device Info
+        [CBUUID UUIDWithString:@"1800"], // Generic Access
+        [CBUUID UUIDWithString:@"FF12"], // Chromecast Vendor Service
+        [CBUUID UUIDWithString:@"AB5E0001-5A21-4F05-BC7D-AF01F617B64B"] // Google ATV Voice
+    ];
+    NSArray<CBPeripheral *> *connected = [self.centralManager retrieveConnectedPeripheralsWithServices:uuids];
+    [self emitDiag:[NSString stringWithFormat:@"CoreBluetooth 已连外设=%lu 个", (unsigned long)connected.count]];
+    for (CBPeripheral *p in connected) {
+        [self emitDiag:[NSString stringWithFormat:@"  · BLE: %@", p.name ?: p.identifier.UUIDString]];
+        if (p.name && ([p.name rangeOfString:@"Chromecast" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                       [p.name rangeOfString:@"Remote" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
+            if (![self.trackedPeripherals containsObject:p]) {
+                [self.trackedPeripherals addObject:p];
+                p.delegate = self;
+                [self.centralManager connectPeripheral:p options:nil];
+            }
         }
     }
 }
 
+- (void)centralManager:(CBCentralManager *)central didConnectPeripheral:(CBPeripheral *)peripheral {
+    [self emitDiag:[NSString stringWithFormat:@"BLE 直连成功: %@，探索 GATT 服务…", peripheral.name ?: @"Remote"]];
+    [peripheral discoverServices:nil];
+}
+
+- (void)peripheral:(CBPeripheral *)peripheral didDiscoverServices:(NSError *)error {
+    NSMutableArray<NSString *> *svcs = [NSMutableArray array];
+    for (CBService *s in peripheral.services) {
+        [svcs addObject:s.UUID.UUIDString];
+        [peripheral discoverCharacteristics:nil forService:s];
+    }
+    [self emitDiag:[NSString stringWithFormat:@"BLE 可见服务(%lu): %@", (unsigned long)svcs.count, [svcs componentsJoinedByString:@", "]]];
+}
+
+- (void)peripheral:(CBPeripheral *)peripheral didDiscoverCharacteristicsForService:(CBService *)service error:(NSError *)error {
+    for (CBCharacteristic *c in service.characteristics) {
+        if ((c.properties & CBCharacteristicPropertyNotify) || (c.properties & CBCharacteristicPropertyIndicate)) {
+            [peripheral setNotifyValue:YES forCharacteristic:c];
+            [self emitDiag:[NSString stringWithFormat:@"已订阅 GATT Notify: %@ / %@", service.UUID.UUIDString, c.UUID.UUIDString]];
+        }
+    }
+}
+
+- (void)peripheral:(CBPeripheral *)peripheral didUpdateValueForCharacteristic:(CBCharacteristic *)characteristic error:(NSError *)error {
+    NSData *d = characteristic.value;
+    if (!d || d.length == 0) return;
+    const uint8_t *bytes = (const uint8_t *)d.bytes;
+    NSMutableString *hex = [NSMutableString string];
+    for (NSUInteger i = 0; i < d.length; i++) {
+        [hex appendFormat:@"%02X ", bytes[i]];
+    }
+    [self emitDiag:[NSString stringWithFormat:@"[BLE GATT %@] 收到字节: %@", characteristic.UUID.UUIDString, hex]];
+}
+
+#pragma mark - Lifecycle
+
 - (BOOL)startListeningWithError:(NSString * _Nullable * _Nullable)errorOut {
     if (!self.isIOKitReady) {
-        if (errorOut) *errorOut = @"未能加载 IOKit 私有符号，请确认通过巨魔 (TrollStore) 安装。";
+        if (errorOut) *errorOut = @"未能加载 IOKit 私有符号。";
         return NO;
     }
-    if (self.isListening) {
-        return YES;
-    }
+    if (self.isListening) return YES;
 
-    // 1. Prefer Monitor client so iOS delivers global HID events (keyboard + digitizer senderID)
-    NSString *clientMode = @"Default";
+    // Report AXBackBoardServer status & methods
+    [self logAXMethods];
+
+    // Start IOHID monitor
     if (_createClientWithType) {
         _listenClient = _createClientWithType(kCFAllocatorDefault, kClientTypeMonitor, NULL);
-        if (_listenClient) {
-            clientMode = @"Monitor(2)";
-        } else {
-            _listenClient = _createClientWithType(kCFAllocatorDefault, kClientTypeAdmin, NULL);
-            if (_listenClient) clientMode = @"Admin(0)";
-        }
     }
     if (!_listenClient) {
         _listenClient = _createClient(kCFAllocatorDefault);
     }
-    if (!_listenClient) {
-        if (errorOut) *errorOut = @"创建 IOHIDEventSystemClient 失败（缺少巨魔 HID 权限）。";
-        return NO;
-    }
-
-    // IMPORTANT: On iOS 16, passing NULL to SetMatching clears matching! Pass an array of matching dicts.
-    if (_setMatchingMultiple) {
-        NSArray *matches = @[
-            @{@"PrimaryUsagePage": @(0x01)}, // Generic Desktop (D-Pad / System)
-            @{@"PrimaryUsagePage": @(0x07)}, // Keyboard
-            @{@"PrimaryUsagePage": @(0x0C)}, // Consumer (TV Remote / Media)
-            @{@"PrimaryUsagePage": @(0x0D)}, // Digitizer (Touchscreen for real SenderID)
-            @{@"Transport": @"BluetoothLowEnergy"},
-            @{@"Transport": @"Bluetooth"}
-        ];
-        _setMatchingMultiple(_listenClient, (__bridge CFArrayRef)matches);
-    } else if (_setMatching) {
-        _setMatching(_listenClient, (__bridge CFDictionaryRef)@{});
-    }
-    _schedule(_listenClient, CFRunLoopGetMain(), kCFRunLoopCommonModes);
-    _registerCb(_listenClient, sHIDEventCallback, (__bridge void *)self, NULL);
-    [self emitDiag:[NSString stringWithFormat:@"事件监听已启动（模式=%@）", clientMode]];
-    [self inspectConnectedHIDServices];
-
-    // 2. Also start IOHIDManager to capture raw BLE HID inputs directly
-    if (_mgrCreate && _mgrSetMatching && _mgrRegValCb && _mgrSchedule && _mgrOpen) {
-        _hidManager = _mgrCreate(kCFAllocatorDefault, 0);
-        if (_hidManager) {
-            _mgrSetMatching(_hidManager, NULL);
-            _mgrRegValCb(_hidManager, sHIDManagerValueCallback, (__bridge void *)self);
-            _mgrSchedule(_hidManager, CFRunLoopGetMain(), kCFRunLoopCommonModes);
-            int openRet = _mgrOpen(_hidManager, 0);
-            if (openRet == 0) {
-                CFSetRef devs = _mgrCopyDevices ? _mgrCopyDevices(_hidManager) : NULL;
-                CFIndex devCount = devs ? CFSetGetCount(devs) : 0;
-                if (devs) CFRelease(devs);
-                [self emitDiag:[NSString stringWithFormat:@"IOHIDManager 打开成功（设备数=%ld）", (long)devCount]];
-            } else {
-                [self emitDiag:[NSString stringWithFormat:@"IOHIDManager 打开返回码=0x%X", openRet]];
-            }
+    if (_listenClient) {
+        if (_setMatchingMultiple) {
+            NSArray *matches = @[
+                @{@"PrimaryUsagePage": @(0x01)},
+                @{@"PrimaryUsagePage": @(0x07)},
+                @{@"PrimaryUsagePage": @(0x0C)},
+                @{@"PrimaryUsagePage": @(0x0D)}
+            ];
+            _setMatchingMultiple(_listenClient, (__bridge CFArrayRef)matches);
         }
+        _schedule(_listenClient, CFRunLoopGetMain(), kCFRunLoopCommonModes);
+        _registerCb(_listenClient, sHIDEventCallback, (__bridge void *)self, NULL);
     }
+
+    [self dumpAllUnfilteredNonSensorServices];
+    [self setupGameControllers];
+    [self startBLEProbe];
 
     self.isListening = YES;
     return YES;
@@ -400,80 +503,80 @@ static void sHIDManagerValueCallback(void *context, int result, void *sender, IO
 - (void)stopListening {
     if (!self.isListening) return;
     if (_listenClient) {
-        if (_unregisterCb) {
-            _unregisterCb(_listenClient, sHIDEventCallback, (__bridge void *)self, NULL);
-        }
+        if (_unregisterCb) _unregisterCb(_listenClient, sHIDEventCallback, (__bridge void *)self, NULL);
         _unschedule(_listenClient, CFRunLoopGetMain(), kCFRunLoopCommonModes);
         CFRelease(_listenClient);
         _listenClient = NULL;
     }
-    if (_hidManager) {
-        if (_mgrUnschedule) _mgrUnschedule(_hidManager, CFRunLoopGetMain(), kCFRunLoopCommonModes);
-        if (_mgrClose) _mgrClose(_hidManager, 0);
-        CFRelease(_hidManager);
-        _hidManager = NULL;
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:GCControllerDidConnectNotification object:nil];
+    for (CBPeripheral *p in self.trackedPeripherals) {
+        [self.centralManager cancelPeripheralConnection:p];
     }
+    [self.trackedPeripherals removeAllObjects];
     self.isListening = NO;
 }
 
 - (void)handleRawEvent:(IOHIDEventRef)event {
     uint32_t type = _getType(event);
-
-    // Dynamically learn the real touchscreen hardware senderID on first finger touch!
     if (type == kHIDEventTypeDigitizer) {
         if (_getSenderID && self.detectedTouchSenderID == 0) {
             uint64_t sid = _getSenderID(event);
             if (sid != 0 && sid != kFallbackTouchSenderID) {
                 self.detectedTouchSenderID = sid;
-                [self emitDiag:[NSString stringWithFormat:@"已捕获真机触摸屏 SenderID=0x%llX", sid]];
+                [self emitDiag:[NSString stringWithFormat:@"捕获真机触摸屏 SenderID=0x%llX", sid]];
             }
         }
         return;
     }
-
     if (type == kHIDEventTypeKeyboard) {
-        uint32_t usagePage = (uint32_t)_getInt(event, kHIDFieldKeyboardUsagePage);
-        uint32_t usage     = (uint32_t)_getInt(event, kHIDFieldKeyboardUsage);
-        BOOL isDown        = (_getInt(event, kHIDFieldKeyboardDown) != 0);
-
-        HIDKeyCallback cb = self.onKeyEvent;
-        if (cb) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                cb(usagePage, usage, isDown, @"EventSys");
-            });
-        }
-        return;
-    }
-
-    // Log any other non-sensor HID event types (ignore digitizer/accel/gyro/ambient light/compass)
-    if (type != 11 && type != 12 && type != 13 && type != 14 && type != 15 && type != 20 && type != 21 && type != 25) {
-        uint64_t sid = _getSenderID ? _getSenderID(event) : 0;
-        [self emitDiag:[NSString stringWithFormat:@"捕获事件 Type=%u Sender=0x%llX", type, sid]];
+        uint32_t page = (uint32_t)_getInt(event, kHIDFieldKeyboardUsagePage);
+        uint32_t usage = (uint32_t)_getInt(event, kHIDFieldKeyboardUsage);
+        BOOL isDown = (_getInt(event, kHIDFieldKeyboardDown) != 0);
+        [self emitKeyPage:page usage:usage isDown:isDown source:@"EventSys"];
     }
 }
 
-- (void)handleManagerValue:(IOHIDValueRef)value {
-    if (!_valGetElem || !_valGetInt || !_elemGetUsagePage || !_elemGetUsage) return;
-    IOHIDElementRef elem = _valGetElem(value);
-    if (!elem) return;
-    uint32_t page = _elemGetUsagePage(elem);
-    uint32_t usage = _elemGetUsage(elem);
-    CFIndex intVal = _valGetInt(value);
+#pragma mark - Dual Touch Injection (AXBackBoardServer + IOHID)
 
-    // Filter only Keyboard (0x07), Consumer (0x0C), GenericDesktop D-pad (0x01)
-    if (page == 0x07 || page == 0x0C || (page == 0x01 && usage >= 0x80)) {
-        if (usage == 0 || usage == 0xFFFFFFFF) return;
-        BOOL isDown = (intVal != 0);
-        HIDKeyCallback cb = self.onKeyEvent;
-        if (cb) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                cb(page, usage, isDown, @"HIDMgr");
-            });
+- (void)dispatchHIDTouchEvent:(IOHIDEventRef)parent {
+    if (!parent) return;
+
+    // Path 1: Apple Accessibility BackBoard IPC (AXBackBoardServer + AXEventRepresentation)
+    if (self.axServer && self.axEventRepClass) {
+        id rep = nil;
+        SEL repSel3 = NSSelectorFromString(@"representationWithHIDEvent:hidStreamIdentifier:clientID:");
+        SEL repSel2 = NSSelectorFromString(@"representationWithHIDEvent:hidStreamIdentifier:");
+        if ([self.axEventRepClass respondsToSelector:repSel3]) {
+            rep = ((id (*)(id, SEL, IOHIDEventRef, NSString *, NSString *))objc_msgSend)(
+                self.axEventRepClass, repSel3, parent, @"UIApplicationEvents", nil);
+        } else if ([self.axEventRepClass respondsToSelector:repSel2]) {
+            rep = ((id (*)(id, SEL, IOHIDEventRef, NSString *))objc_msgSend)(
+                self.axEventRepClass, repSel2, parent, @"UIApplicationEvents");
+        }
+        if (rep) {
+            SEL post2 = NSSelectorFromString(@"postEvent:systemEvent:");
+            SEL post3 = NSSelectorFromString(@"postEvent:afterNamedTap:includeTaps:");
+            SEL post1 = NSSelectorFromString(@"postEvent:");
+            if ([self.axServer respondsToSelector:post2]) {
+                ((void (*)(id, SEL, id, BOOL))objc_msgSend)(self.axServer, post2, rep, YES);
+                return;
+            }
+            if ([self.axServer respondsToSelector:post3]) {
+                ((void (*)(id, SEL, id, id, id))objc_msgSend)(self.axServer, post3, rep, nil, nil);
+                return;
+            }
+            if ([self.axServer respondsToSelector:post1]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(self.axServer, post1, rep);
+                return;
+            }
         }
     }
-}
 
-#pragma mark - Touch Injection
+    // Path 2: Fallback IOHIDEventSystemClientDispatchEvent
+    if (_dispatchClient && _dispatchEvent) {
+        _dispatchEvent(_dispatchClient, parent);
+    }
+}
 
 - (void)sendFingerPhaseWithX:(double)nx
                            y:(double)ny
@@ -481,32 +584,14 @@ static void sHIDManagerValueCallback(void *context, int result, void *sender, IO
                        range:(BOOL)range
                        touch:(BOOL)touch {
     if (!_isIOKitReady) return;
-    if (!_dispatchClient) {
-        if (_createClientWithType) {
-            _dispatchClient = _createClientWithType(kCFAllocatorDefault, kClientTypeAdmin, NULL);
-        }
-        if (!_dispatchClient) {
-            _dispatchClient = _createClient(kCFAllocatorDefault);
-        }
-        if (!_dispatchClient) return;
-    }
-
     uint64_t ts = mach_absolute_time();
     uint64_t senderID = (self.detectedTouchSenderID != 0) ? self.detectedTouchSenderID : kFallbackTouchSenderID;
 
     IOHIDEventRef parent = _createDigitizer(
-        kCFAllocatorDefault,
-        ts,
-        kHIDDigitizerTransducerHand,
-        0,
-        0,
-        mask,
-        0,
-        nx, ny, 0.0,
-        0.0, 0.0,
-        range ? 1 : 0,
-        touch ? 1 : 0,
-        0
+        kCFAllocatorDefault, ts, kHIDDigitizerTransducerHand,
+        0, 0, mask, 0,
+        nx, ny, 0.0, 0.0, 0.0,
+        range ? 1 : 0, touch ? 1 : 0, 0
     );
     if (!parent) return;
 
@@ -514,17 +599,9 @@ static void sHIDManagerValueCallback(void *context, int result, void *sender, IO
     _setInt(parent, kHIDFieldDigitizerIsDisplayIntegrated, 1);
 
     IOHIDEventRef finger = _createFinger(
-        kCFAllocatorDefault,
-        ts,
-        1,
-        2,
-        mask,
-        nx, ny, 0.0,
-        touch ? 1.0 : 0.0,
-        0.0,
-        range ? 1 : 0,
-        touch ? 1 : 0,
-        0
+        kCFAllocatorDefault, ts, 1, 2, mask,
+        nx, ny, 0.0, touch ? 1.0 : 0.0, 0.0,
+        range ? 1 : 0, touch ? 1 : 0, 0
     );
     if (finger) {
         _setInt(finger, kHIDFieldIsBuiltIn, 1);
@@ -538,7 +615,7 @@ static void sHIDManagerValueCallback(void *context, int result, void *sender, IO
     }
 
     _setSenderID(parent, senderID);
-    _dispatchEvent(_dispatchClient, parent);
+    [self dispatchHIDTouchEvent:parent];
     CFRelease(parent);
 }
 
@@ -564,9 +641,7 @@ static void sHIDManagerValueCallback(void *context, int result, void *sender, IO
             [self sendFingerPhaseWithX:nx y:ny
                              eventMask:(kHIDDigitizerEventRange | kHIDDigitizerEventTouch | kHIDDigitizerEventPosition)
                                  range:NO touch:NO];
-            if (i == 0) {
-                usleep(70000);
-            }
+            if (i == 0) usleep(70000);
         }
     });
 }
